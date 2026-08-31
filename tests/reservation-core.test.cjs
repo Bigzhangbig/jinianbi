@@ -1,0 +1,52 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {
+    normalizeRegionName,
+    chooseBestBranch,
+    computeReservationAmount,
+    createRunGuard,
+    normalizeReservationEntry
+} = require('../script.user.js');
+
+test('优先预设区县并按额度及页面顺序排序', () => {
+    const branches = [
+        { name: '乙网点', district: '鼓楼区', quota: 12, pageOrder: 1 },
+        { name: '甲网点', district: '鼓楼区', quota: 12, pageOrder: 0 },
+        { name: '跨区高额度', district: '仓山区', quota: 20, pageOrder: 2 }
+    ];
+    assert.equal(chooseBestBranch(branches, '鼓楼').name, '甲网点');
+});
+
+test('预设区县零额度时回退到同城最高额度', () => {
+    const branches = [
+        { name: '预设区', district: '鼓楼区', quota: 0, pageOrder: 0 },
+        { name: '仓山一', district: '仓山区', quota: 8, pageOrder: 1 },
+        { name: '晋安一', district: '晋安区', quota: 15, pageOrder: 2 }
+    ];
+    assert.equal(chooseBestBranch(branches, '鼓楼区').name, '晋安一');
+});
+
+test('数量受20、库存和页面上限共同限制', () => {
+    assert.equal(computeReservationAmount(30, 10), 10);
+    assert.equal(computeReservationAmount(12, 20), 12);
+    assert.equal(computeReservationAmount(50, 50), 20);
+});
+
+test('短信与提交动作每次运行只能领取一次', () => {
+    const guard = createRunGuard('run-1');
+    assert.equal(guard.claim('sms'), true);
+    assert.equal(guard.claim('sms'), false);
+    assert.equal(guard.claim('submit'), true);
+    guard.invalidate();
+    assert.equal(guard.claim('consent'), false);
+});
+
+test('预约记录字段可去除首尾空白并保留标准字段', () => {
+    assert.deepEqual(normalizeReservationEntry({
+        name: ' 张三 ', idCard: ' 123 ', mobile: ' 138 ', branch: ' 网点 ', amount: '12'
+    }), {
+        name: '张三', idCard: '123', mobile: '138', branch: '网点', amount: '12'
+    });
+});
+
+assert.equal(normalizeRegionName(' 福州市 '), '福州');

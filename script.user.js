@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         纪念币预约辅助工具
 // @namespace    http://tampermonkey.net/
-// @version      2.2.11
+// @version      2.2.12
 // @description  纪念币预约辅助工具，支持数据导入导出、智能填充、格式验证等功能，提升预约效率
 // @author       jiangbkvir
 // @include      *://*.ccb.com/*
@@ -71,8 +71,73 @@ const bankObj = {
 };
 // ====================================================================================
 
+const ReservationCore = (() => {
+    const normalizeRegionName = (value = '') => String(value)
+        .trim()
+        .replace(/\s+/g, '')
+        .replace(/(特别行政区|自治区|自治州|省|市|区|县)$/u, '');
+
+    function chooseBestBranch(branches, preferredDistrict) {
+        const available = (Array.isArray(branches) ? branches : [])
+            .filter(branch => Number(branch.quota) > 0);
+        const preferred = normalizeRegionName(preferredDistrict);
+        const local = available.filter(branch =>
+            normalizeRegionName(branch.district) === preferred
+        );
+        const pool = local.length ? local : available;
+        return [...pool].sort((left, right) =>
+            Number(right.quota) - Number(left.quota) ||
+            Number(left.pageOrder) - Number(right.pageOrder)
+        )[0] || null;
+    }
+
+    const computeReservationAmount = (quota, pageLimit) =>
+        Math.max(0, Math.min(20, Number(quota) || 0, Number(pageLimit) || 20));
+
+    function createRunGuard(id) {
+        let active = true;
+        const claimed = new Set();
+        return {
+            id,
+            isActive: () => active,
+            invalidate: () => { active = false; },
+            claim(action) {
+                if (!active || claimed.has(action)) return false;
+                claimed.add(action);
+                return true;
+            }
+        };
+    }
+
+    function normalizeReservationEntry(entry) {
+        const source = entry && typeof entry === 'object' ? entry : {};
+        const normalize = value => String(value ?? '').trim();
+        return {
+            name: normalize(source.name),
+            idCard: normalize(source.idCard),
+            mobile: normalize(source.mobile),
+            branch: normalize(source.branch),
+            amount: normalize(source.amount)
+        };
+    }
+
+    return {
+        normalizeRegionName,
+        chooseBestBranch,
+        computeReservationAmount,
+        createRunGuard,
+        normalizeReservationEntry
+    };
+})();
+
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = ReservationCore;
+}
+
 (function () {
     'use strict';
+
+    if (typeof document === 'undefined') return;
 
     // 全局配置：可能的元素选择器列表
     const ELEMENT_SELECTORS = {
