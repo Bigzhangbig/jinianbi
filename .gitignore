@@ -12,3 +12,7 @@
 *.swp
 *.swo
 *~
+
+# 本地代理说明与浏览器会话
+AGENTS.md
+.patchright-cli/
