@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         纪念币预约辅助工具
 // @namespace    http://tampermonkey.net/
-// @version      2.2.14
+// @version      2.2.15
 // @description  纪念币预约辅助工具，支持数据导入导出、智能填充、格式验证等功能，提升预约效率
 // @author       jiangbkvir
 // @include      *://*.ccb.com/*
@@ -152,6 +152,74 @@ if (typeof module !== 'undefined' && module.exports) {
     'use strict';
 
     if (typeof document === 'undefined') return;
+
+    const RESERVATION_STATES = [
+        'idle',
+        'filling-profile',
+        'selecting-region',
+        'searching-branch',
+        'filling-amount',
+        'visual-verification',
+        'requesting-sms',
+        'waiting-sms',
+        'consenting',
+        'submitting',
+        'completed'
+    ];
+
+    class ReservationStateMachine {
+        constructor(runId = `reservation-${Date.now()}-${Math.random()}`) {
+            this.state = 'idle';
+            this.reason = '';
+            this.guard = ReservationCore.createRunGuard(runId);
+        }
+
+        transition(nextState) {
+            const currentIndex = RESERVATION_STATES.indexOf(this.state);
+            const nextIndex = RESERVATION_STATES.indexOf(nextState);
+            if (nextIndex !== currentIndex + 1) {
+                throw new Error(`非法状态跳转：${this.state} → ${nextState}`);
+            }
+            this.state = nextState;
+            return this.state;
+        }
+
+        fail(reason) {
+            if (this.state === 'completed' || this.state === 'failed') {
+                throw new Error('预约流程已结束，不能进入失败状态');
+            }
+            this.reason = reason;
+            this.state = 'failed';
+            this.guard.invalidate();
+            return this.state;
+        }
+    }
+
+    function waitForMutation(root, predicate, timeoutMs = 5000) {
+        if (predicate()) return Promise.resolve();
+        return new Promise((resolve, reject) => {
+            const observer = new MutationObserver(() => {
+                if (!predicate()) return;
+                observer.disconnect();
+                clearTimeout(timer);
+                resolve();
+            });
+            const timer = setTimeout(() => {
+                observer.disconnect();
+                reject(new Error('页面联动超时'));
+            }, timeoutMs);
+            observer.observe(root, { childList: true, subtree: true, attributes: true });
+        });
+    }
+
+    if (document.documentElement.dataset.jinianbiTest === 'true') {
+        window.__JINIANBI_TEST__ = {
+            ReservationStateMachine,
+            waitForMutation,
+            ReservationCore
+        };
+        return;
+    }
 
     // 全局配置：可能的元素选择器列表
     const ELEMENT_SELECTORS = {
