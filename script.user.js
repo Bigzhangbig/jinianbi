@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         纪念币预约辅助工具
 // @namespace    http://tampermonkey.net/
-// @version      2.2.12
+// @version      2.2.13
 // @description  纪念币预约辅助工具，支持数据导入导出、智能填充、格式验证等功能，提升预约效率
 // @author       jiangbkvir
 // @include      *://*.ccb.com/*
@@ -115,13 +115,17 @@ const ReservationCore = (() => {
         };
     }
 
-    function normalizeReservationEntry(entry) {
+    function normalizeReservationEntry(entry = {}) {
         const source = entry && typeof entry === 'object' ? entry : {};
         const normalize = value => String(value ?? '').trim();
         return {
+            ...source,
             name: normalize(source.name),
             idCard: normalize(source.idCard),
             mobile: normalize(source.mobile),
+            province: normalize(source.province),
+            city: normalize(source.city),
+            district: normalize(source.district),
             branch: normalize(source.branch),
             amount: normalize(source.amount)
         };
@@ -253,6 +257,8 @@ if (typeof module !== 'undefined' && module.exports) {
         console.log('=== 纪念币预约辅助工具启动 ===');
         console.log('当前网站:', window.location.hostname);
         console.log('当前URL:', window.location.href);
+
+        const requiresRegion = /(^|\.)ccb\.com$|(^|\.)icbc\.com$/u.test(window.location.hostname);
 
         const savedState = GM_getValue('containerState', {});
         const savedPosition = GM_getValue('containerPosition', {});
@@ -479,6 +485,7 @@ if (typeof module !== 'undefined' && module.exports) {
 
             // 检查必填字段
             checkRequiredFields(entry) {
+                entry = ReservationCore.normalizeReservationEntry(entry);
                 if (!entry.name || !entry.idCard || !entry.mobile) {
                     const missing = [];
                     if (!entry.name) missing.push('姓名');
@@ -488,6 +495,10 @@ if (typeof module !== 'undefined' && module.exports) {
                         valid: false,
                         message: `请完善${missing.join('、')}信息！`
                     };
+                }
+
+                if (requiresRegion && (!entry.province || !entry.city || !entry.district)) {
+                    return { valid: false, message: '请完善省、市、区县信息！' };
                 }
 
                 if (entry.idCard && !validateIDCard(entry.idCard)) {
@@ -502,7 +513,7 @@ if (typeof module !== 'undefined' && module.exports) {
 
             // 清洗数据
             clean(dataArray) {
-                const cleaned = dataArray.filter(entry => {
+                const cleaned = dataArray.map(entry => ReservationCore.normalizeReservationEntry(entry)).filter(entry => {
                     const hasMainFields = entry.name || entry.idCard || entry.mobile;
                     if (!hasMainFields) {
                         console.log('[数据清洗] 过滤无效数据:', entry);
@@ -883,9 +894,9 @@ if (typeof module !== 'undefined' && module.exports) {
                 const contentArea = this.createContentArea(collapsed);
                 card.appendChild(contentArea);
 
-                // 创建字段行 - 只显示姓名、身份证、手机号（网点和数量保留数据但不显示）
-                const fields = ['name', 'idCard', 'mobile'];
-                const labels = ['姓名', '身份证', '手机号'];
+                // 创建字段行 - 网点和数量保留数据但不显示
+                const fields = ['name', 'idCard', 'mobile', 'province', 'city', 'district'];
+                const labels = ['姓名', '身份证', '手机号', '省', '市', '区县'];
 
                 fields.forEach((field, idx) => {
                     const { row } = this.createFieldRow(field, labels[idx], entry[field], entry, (field, entry) => {
@@ -1741,7 +1752,9 @@ if (typeof module !== 'undefined' && module.exports) {
                     }
                 }
 
-                const newEntry = { name: '', mobile: '', idCard: '', branch: '', amount: '', index: data.length };
+                const newEntry = ReservationCore.normalizeReservationEntry({
+                    name: '', mobile: '', idCard: '', branch: '', amount: '', index: data.length
+                });
                 data.push(newEntry);
                 createForm(newEntry, data.length);
                 updateAllIndexes();
@@ -1763,14 +1776,11 @@ if (typeof module !== 'undefined' && module.exports) {
 
             exportButton.addEventListener('click', () => {
                 console.log('[导出按钮点击] 导出数据，总数:', data.length);
-                // 只导出5个字段，排除 index 等内部字段
-                const exportData = data.map(entry => ({
-                    name: entry.name || '',
-                    idCard: entry.idCard || '',
-                    mobile: entry.mobile || '',
-                    branch: entry.branch || '',
-                    amount: entry.amount || ''
-                }));
+                // 排除 index 等内部字段，保留已规范化的预约记录字段
+                const exportData = data.map(entry => {
+                    const { index, ...exportEntry } = ReservationCore.normalizeReservationEntry(entry);
+                    return exportEntry;
+                });
                 const jsonData = JSON.stringify(exportData, null, 2);
                 const blob = new Blob([jsonData], { type: 'application/json' });
                 const url = URL.createObjectURL(blob);
@@ -1814,6 +1824,8 @@ if (typeof module !== 'undefined' && module.exports) {
                                         Message.error('导入的文件格式不正确：数据必须是数组格式！');
                                         return;
                                     }
+
+                                    importedData = importedData.map(entry => ReservationCore.normalizeReservationEntry(entry));
 
                                     console.log('[导入按钮点击] 解析数据成功，条数:', importedData.length);
 
@@ -2062,6 +2074,7 @@ if (typeof module !== 'undefined' && module.exports) {
                     Message.error('保存的数据格式错误！');
                     parsedData = [];
                 } else {
+                    parsedData = parsedData.map(entry => ReservationCore.normalizeReservationEntry(entry));
                     console.log('[数据初始化] 解析后的数据:', parsedData);
                     console.log('[数据初始化] 数据条数:', parsedData.length);
 

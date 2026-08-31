@@ -49,8 +49,23 @@ test('预约记录字段可去除首尾空白并保留标准字段', () => {
     assert.deepEqual(normalizeReservationEntry({
         name: ' 张三 ', idCard: ' 123 ', mobile: ' 138 ', branch: ' 网点 ', amount: '12'
     }), {
-        name: '张三', idCard: '123', mobile: '138', branch: '网点', amount: '12'
+        name: '张三', idCard: '123', mobile: '138', province: '', city: '', district: '', branch: '网点', amount: '12'
     });
+});
+
+test('旧预约人数据补齐空地区且保留原字段', () => {
+    const entry = normalizeReservationEntry({
+        name: '测试用户',
+        idCard: '110101199001011234',
+        mobile: '13800138000',
+        customField: '保留未知字段'
+    });
+    assert.deepEqual(
+        { province: entry.province, city: entry.city, district: entry.district },
+        { province: '', city: '', district: '' }
+    );
+    assert.equal(entry.name, '测试用户');
+    assert.equal(entry.customField, '保留未知字段');
 });
 
 assert.equal(normalizeRegionName(' 福州市 '), '福州');
