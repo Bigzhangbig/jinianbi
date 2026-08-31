@@ -48,3 +48,36 @@ git diff --check
 
 - 已确认未知字段经规范化、清洗和导出均会保留；导出仍剔除内部 `index`。
 - 未进行真实建行、工行、邮储或中行页面的浏览器手动验证；本任务范围内已完成语法与核心单元验证。
+
+## 第 1 轮修复：主机范围校验
+
+### RED
+
+执行命令：
+
+```sh
+node --test tests/reservation-core.test.cjs
+```
+
+新增 `仅建行和工行主机要求地区信息` 测试，关键输出为 `TypeError: requiresRegionForHost is not a function`；总计 8 项，其中 7 项通过、1 项失败。
+
+### GREEN 与最终验证
+
+实现并导出 `requiresRegionForHost(hostname)`，以明确边界匹配 `*.ccb.com` 与 `*.icbc.com.cn`，生产页面校验复用该纯函数。执行：
+
+```sh
+node --test tests/reservation-core.test.cjs
+python3 -m json.tool test_data.json >/dev/null
+python3 -m json.tool test_data_full.json >/dev/null
+node --check script.user.js
+git diff --check
+```
+
+所有命令退出码均为 0；测试结果为 8 通过、0 失败。测试覆盖 `m2.ccb.com`、`static.jnb.icbc.com.cn` 为真，`wap.psbc.com`、`www.boc.cn` 为假。
+
+### 修改文件与自审
+
+- `script.user.js`：新增纯函数、生产复用、版本更新至 `2.2.14`。
+- `tests/reservation-core.test.cjs`：新增主机范围测试。
+- `release.md`：新增本轮修复说明。
+- 本轮未改动卡片顶部地区错误视觉提示；域名正则使用起始或点号边界，避免将相似域名误判为建行或工行。

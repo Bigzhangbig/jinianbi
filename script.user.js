@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         纪念币预约辅助工具
 // @namespace    http://tampermonkey.net/
-// @version      2.2.13
+// @version      2.2.14
 // @description  纪念币预约辅助工具，支持数据导入导出、智能填充、格式验证等功能，提升预约效率
 // @author       jiangbkvir
 // @include      *://*.ccb.com/*
@@ -100,6 +100,9 @@ const ReservationCore = (() => {
         return Math.max(0, Math.min(20, Number(quota) || 0, effectivePageLimit));
     };
 
+    const requiresRegionForHost = (hostname = '') =>
+        /(^|\.)ccb\.com$|(^|\.)icbc\.com\.cn$/u.test(String(hostname).trim().toLowerCase());
+
     function createRunGuard(id) {
         let active = true;
         const claimed = new Set();
@@ -135,6 +138,7 @@ const ReservationCore = (() => {
         normalizeRegionName,
         chooseBestBranch,
         computeReservationAmount,
+        requiresRegionForHost,
         createRunGuard,
         normalizeReservationEntry
     };
@@ -258,7 +262,7 @@ if (typeof module !== 'undefined' && module.exports) {
         console.log('当前网站:', window.location.hostname);
         console.log('当前URL:', window.location.href);
 
-        const requiresRegion = /(^|\.)ccb\.com$|(^|\.)icbc\.com$/u.test(window.location.hostname);
+        const requiresRegion = ReservationCore.requiresRegionForHost(window.location.hostname);
 
         const savedState = GM_getValue('containerState', {});
         const savedPosition = GM_getValue('containerPosition', {});

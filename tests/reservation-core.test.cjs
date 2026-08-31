@@ -5,7 +5,8 @@ const {
     chooseBestBranch,
     computeReservationAmount,
     createRunGuard,
-    normalizeReservationEntry
+    normalizeReservationEntry,
+    requiresRegionForHost
 } = require('../script.user.js');
 
 test('优先预设区县并按额度及页面顺序排序', () => {
@@ -66,6 +67,13 @@ test('旧预约人数据补齐空地区且保留原字段', () => {
     );
     assert.equal(entry.name, '测试用户');
     assert.equal(entry.customField, '保留未知字段');
+});
+
+test('仅建行和工行主机要求地区信息', () => {
+    assert.equal(requiresRegionForHost('m2.ccb.com'), true);
+    assert.equal(requiresRegionForHost('static.jnb.icbc.com.cn'), true);
+    assert.equal(requiresRegionForHost('wap.psbc.com'), false);
+    assert.equal(requiresRegionForHost('www.boc.cn'), false);
 });
 
 assert.equal(normalizeRegionName(' 福州市 '), '福州');
