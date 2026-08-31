@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         纪念币预约辅助工具
 // @namespace    http://tampermonkey.net/
-// @version      2.2.15
+// @version      2.2.16
 // @description  纪念币预约辅助工具，支持数据导入导出、智能填充、格式验证等功能，提升预约效率
 // @author       jiangbkvir
 // @include      *://*.ccb.com/*
@@ -177,6 +177,12 @@ if (typeof module !== 'undefined' && module.exports) {
         transition(nextState) {
             const currentIndex = RESERVATION_STATES.indexOf(this.state);
             const nextIndex = RESERVATION_STATES.indexOf(nextState);
+            if (this.state === 'failed' || this.state === 'completed') {
+                throw new Error('预约流程已结束，不能转换状态');
+            }
+            if (currentIndex < 0) {
+                throw new Error(`非法状态跳转：${this.state} → ${nextState}`);
+            }
             if (nextIndex !== currentIndex + 1) {
                 throw new Error(`非法状态跳转：${this.state} → ${nextState}`);
             }

@@ -33,6 +33,47 @@ browserTest('状态按定义顺序推进且旧运行失效', async () => {
     if (machine.guard.isActive()) throw new Error('失败运行仍处于 active');
 });
 
+browserTest('失败终态不能转换回 idle', async () => {
+    const { ReservationStateMachine } = window.__JINIANBI_TEST__;
+    const machine = new ReservationStateMachine();
+    machine.fail('地区未找到');
+    let error;
+    try {
+        machine.transition('idle');
+    } catch (caught) {
+        error = caught;
+    }
+    if (!error || !error.message.includes('预约流程已结束')) {
+        throw new Error('失败状态允许继续转换');
+    }
+});
+
+browserTest('完成终态拒绝转换和失败', async () => {
+    const { ReservationStateMachine } = window.__JINIANBI_TEST__;
+    const machine = new ReservationStateMachine();
+    for (const state of [
+        'filling-profile', 'selecting-region', 'searching-branch',
+        'filling-amount', 'visual-verification', 'requesting-sms',
+        'waiting-sms', 'consenting', 'submitting', 'completed'
+    ]) {
+        machine.transition(state);
+    }
+    for (const action of [
+        () => machine.transition('idle'),
+        () => machine.fail('重复失败')
+    ]) {
+        let error;
+        try {
+            action();
+        } catch (caught) {
+            error = caught;
+        }
+        if (!error || !error.message.includes('预约流程已结束')) {
+            throw new Error('完成状态允许继续转换');
+        }
+    }
+});
+
 browserTest('非法状态跳转会明确报错', async () => {
     const { ReservationStateMachine } = window.__JINIANBI_TEST__;
     const machine = new ReservationStateMachine();
@@ -95,7 +136,18 @@ browserTest('waitForMutation 超时后断开 observer', async () => {
     }
 });
 
-queueMicrotask(async () => {
+browserTest('测试结果在完成前保持 running 并暴露完成 Promise', async () => {
+    if (window.__reservationTestResults?.status !== 'running') {
+        throw new Error('测试开始前未标记为 running');
+    }
+    if (!window.__reservationTestsDone ||
+        typeof window.__reservationTestsDone.then !== 'function') {
+        throw new Error('未暴露测试完成 Promise');
+    }
+});
+
+window.__reservationTestResults = { status: 'running' };
+window.__reservationTestsDone = new Promise(resolve => queueMicrotask(async () => {
     const results = [];
     for (const testCase of testCases) {
         try {
@@ -106,8 +158,10 @@ queueMicrotask(async () => {
         }
     }
     window.__reservationTestResults = {
+        status: 'completed',
         passed: results.filter(result => result.passed).length,
         failed: results.filter(result => !result.passed).length,
         results
     };
-});
+    resolve(window.__reservationTestResults);
+}));
