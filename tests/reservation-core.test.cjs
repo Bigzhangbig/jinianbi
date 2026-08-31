@@ -32,6 +32,10 @@ test('数量受20、库存和页面上限共同限制', () => {
     assert.equal(computeReservationAmount(50, 50), 20);
 });
 
+test('页面明确给出零上限时预约数量为零', () => {
+    assert.equal(computeReservationAmount(30, 0), 0);
+});
+
 test('短信与提交动作每次运行只能领取一次', () => {
     const guard = createRunGuard('run-1');
     assert.equal(guard.claim('sms'), true);

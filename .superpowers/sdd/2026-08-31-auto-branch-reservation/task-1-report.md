@@ -34,3 +34,26 @@ GREEN 命令：`node --test tests/reservation-core.test.cjs && node --check scri
 ## 疑虑
 
 - 任务简报给出的核心 API 代码未定义 `normalizeReservationEntry`，但文件清单明确要求导出该 API；本实现采用五个标准字段的非变异 trim 规范化，后续银行适配器如需保留额外字段需另行约定。
+
+## 第 1 轮 Important 修复
+
+### 修改文件
+
+- `tests/reservation-core.test.cjs`：增加 `computeReservationAmount(30, 0) === 0` 回归用例。
+- `script.user.js`：区分显式页面上限 `0` 与未提供、空字符串或非有限无效值；更新版本为 2.2.12（原已更新）。
+- `release.md`：补充 v2.2.12 核心逻辑、Node 测试支持及零上限修复说明。
+
+### RED/GREEN 与覆盖测试
+
+RED 命令：`node --test tests/reservation-core.test.cjs`
+
+关键输出：新增测试失败，`AssertionError: 20 !== 0`（5 通过、1 失败）。
+
+GREEN 命令：`node --test tests/reservation-core.test.cjs && node --check script.user.js && git diff --check`
+
+关键输出：`tests 6`、`pass 6`、`fail 0`；语法检查和 diff 检查均退出码为 0。
+
+### 自审与疑虑
+
+- 页面上限为 `0` 时计算结果为 `0`；未提供、空字符串或非有限值继续使用默认上限 20。
+- 本轮仅处理 Important 发现，未处理 `normalizeReservationEntry` 范围意见；该意见留给任务 2 控制器。

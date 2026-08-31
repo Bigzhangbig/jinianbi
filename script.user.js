@@ -91,8 +91,14 @@ const ReservationCore = (() => {
         )[0] || null;
     }
 
-    const computeReservationAmount = (quota, pageLimit) =>
-        Math.max(0, Math.min(20, Number(quota) || 0, Number(pageLimit) || 20));
+    const computeReservationAmount = (quota, pageLimit) => {
+        const normalizedPageLimit = Number(pageLimit);
+        const effectivePageLimit = pageLimit === undefined || pageLimit === null ||
+            pageLimit === '' || !Number.isFinite(normalizedPageLimit)
+            ? 20
+            : normalizedPageLimit;
+        return Math.max(0, Math.min(20, Number(quota) || 0, effectivePageLimit));
+    };
 
     function createRunGuard(id) {
         let active = true;
