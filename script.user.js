@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         纪念币预约辅助工具
 // @namespace    http://tampermonkey.net/
-// @version      2.2.22
+// @version      2.3.0
 // @description  纪念币预约辅助工具，支持数据导入导出、智能填充、格式验证等功能，提升预约效率
 // @author       jiangbkvir
 // @include      *://*.ccb.com/*
@@ -644,9 +644,15 @@ if (typeof module !== 'undefined' && module.exports) {
 
         requestSmsOnce(guard) {
             const button = this.document.querySelector('#to_code, #getSmsCode, .sms-code-button');
-            if (!this.isControlEnabled(button) || !guard?.claim('sms')) return false;
+            if (!this.isControlEnabled(button) || !this.isVisible(button) || !guard?.claim('sms')) return false;
             button.click();
             return true;
+        }
+
+        isVisible(element) {
+            if (!element || element.closest('[hidden], [aria-hidden="true"]')) return false;
+            const style = this.document.defaultView?.getComputedStyle?.(element);
+            return !style || (style.display !== 'none' && style.visibility !== 'hidden');
         }
 
         isControlEnabled(control) {
@@ -666,7 +672,7 @@ if (typeof module !== 'undefined' && module.exports) {
             const button = this.document.querySelector(
                 '#submit, #submitBtn, #submitButton, #confirm_user_btn, .submit-button'
             );
-            if (!this.isControlEnabled(button) || !guard?.claim('submit')) return false;
+            if (!this.isControlEnabled(button) || !this.isVisible(button) || !guard?.claim('submit')) return false;
             button.click();
             return true;
         }
@@ -1016,9 +1022,12 @@ if (typeof module !== 'undefined' && module.exports) {
         }
 
         detectVisualCaptcha() {
-            if (this.document?.querySelector?.(
-                'iframe[src*="captcha"], canvas[data-captcha], .geetest_panel'
-            )) return 'interactive';
+            const interactive = this.document?.querySelector?.(
+                '#icbc-captcha-close, [data-captcha-challenge], .icbc-captcha, ' +
+                'iframe[src*="captcha"], canvas[data-captcha], .geetest_panel, ' +
+                '[class*="slider-captcha"], [class*="click-captcha"]'
+            );
+            if (interactive && this.isVisible(interactive)) return 'interactive';
             return this.captureVisualCaptcha() ? 'image' : 'none';
         }
 
@@ -1050,6 +1059,7 @@ if (typeof module !== 'undefined' && module.exports) {
 
         isVisualCaptchaReady() {
             if (this.detectVisualCaptcha() === 'none') return true;
+            if (this.detectVisualCaptcha() === 'interactive') return false;
             const input = this.document?.querySelector?.(
                 '#captcha, #verifyCode, input[name="verifyCode"], input[placeholder*="验证码"]'
             );
@@ -1073,14 +1083,14 @@ if (typeof module !== 'undefined' && module.exports) {
             const button = this.document?.querySelector?.(
                 '#sendSmsCode, #getSmsCode, .sms-code-button'
             );
-            if (!this.isControlEnabled(button) || !guard?.claim('sms')) return false;
+            if (!this.isControlEnabled(button) || !this.isVisible(button) || !guard?.claim('sms')) return false;
             button.click();
             return true;
         }
 
         fillConsent() {
             const consent = this.document?.querySelector?.(
-                'input[name="consent"], input[type="checkbox"][class*="agreement"]'
+                '#NOTICECHECK, input[name="consent"], input[type="checkbox"][class*="agreement"]'
             );
             if (!consent) return false;
             if (!consent.checked) consent.click();
@@ -1091,9 +1101,207 @@ if (typeof module !== 'undefined' && module.exports) {
             const button = this.document?.querySelector?.(
                 '#submit, #submitButton, .submit-button'
             );
-            if (!this.isControlEnabled(button) || !guard?.claim('submit')) return false;
+            if (!this.isControlEnabled(button) || !this.isVisible(button) || !guard?.claim('submit')) return false;
             button.click();
             return true;
+        }
+    }
+
+    class CaptchaProvider {
+        detect() { throw new Error('验证码提供器未实现 detect'); }
+        capture() { throw new Error('验证码提供器未实现 capture'); }
+        refresh() { throw new Error('验证码提供器未实现 refresh'); }
+        fill(_code) { throw new Error('验证码提供器未实现 fill'); }
+        isReady() { throw new Error('验证码提供器未实现 isReady'); }
+    }
+
+    class ManualCaptchaProvider extends CaptchaProvider {
+        constructor(adapter) {
+            super();
+            this.adapter = adapter;
+        }
+
+        detect() { return this.adapter.detectVisualCaptcha(); }
+        capture() { return this.adapter.captureVisualCaptcha(); }
+        refresh() { return this.adapter.refreshVisualCaptcha(); }
+        fill(code) { return this.adapter.fillVisualCaptcha(code); }
+        isReady() { return this.adapter.isVisualCaptchaReady(); }
+    }
+
+    class SmsProvider {
+        constructor(adapter, guard) {
+            this.adapter = adapter;
+            this.guard = guard;
+        }
+
+        detect() {
+            return Boolean(this.adapter?.document?.querySelector?.(
+                '#to_code, #sendSmsCode, #getSmsCode, .sms-code-button'
+            ));
+        }
+
+        requestOnce() {
+            return this.adapter.requestSmsOnce(this.guard);
+        }
+
+        isCodeReady() { return this.adapter.isSmsCodeReady(); }
+
+        waitUntilReady(guard = this.guard) {
+            return waitForReservationCondition(
+                () => this.isCodeReady(), guard, '短信验证码待输入'
+            );
+        }
+    }
+
+    function waitForReservationCondition(predicate, guard, timeoutMessage) {
+        if (predicate()) return Promise.resolve();
+        return new Promise((resolve, reject) => {
+            let settled = false;
+            const finish = (error) => {
+                if (settled) return;
+                settled = true;
+                clearInterval(timer);
+                observer?.disconnect();
+                if (error) reject(error); else resolve();
+            };
+            const check = () => {
+                if (guard && !guard.isActive()) {
+                    finish(new Error('预约运行已失效'));
+                } else if (predicate()) {
+                    finish();
+                }
+            };
+            const observer = typeof MutationObserver === 'function'
+                ? new MutationObserver(check)
+                : null;
+            if (observer && document.documentElement) {
+                observer.observe(document.documentElement, {
+                    childList: true, subtree: true, attributes: true
+                });
+            }
+            const timer = setInterval(check, 50);
+            check();
+            if (timeoutMessage && !guard) {
+                void timeoutMessage;
+            }
+        });
+    }
+
+    class VerificationCoordinator {
+        constructor(captchaProvider, smsProvider) {
+            this.captchaProvider = captchaProvider;
+            this.smsProvider = smsProvider;
+        }
+
+        async waitForCaptcha(guard) {
+            await waitForReservationCondition(
+                () => this.captchaProvider.isReady(), guard, '验证码待输入'
+            );
+        }
+
+        requestSms(guard) {
+            if (!this.smsProvider.requestOnce()) throw new Error('短信验证码发送失败');
+        }
+
+        async waitForSms(guard) {
+            await this.smsProvider.waitUntilReady(guard);
+        }
+    }
+
+    class ReservationCoordinator {
+        constructor(adapter, options = {}) {
+            this.adapter = adapter;
+            this.fillProfile = options.fillProfile || (async () => {});
+            this.message = options.message || null;
+            this.machine = null;
+            this.currentRun = null;
+            this.lastCompletedKey = '';
+        }
+
+        getEntryKey(entry) {
+            const normalized = ReservationCore.normalizeReservationEntry(entry);
+            return [normalized.name, normalized.idCard, normalized.mobile,
+                normalized.province, normalized.city, normalized.district].join('\u0001');
+        }
+
+        ensureActive(run) {
+            if (!run.guard.isActive()) throw new Error('预约运行已失效');
+        }
+
+        transition(run, state) {
+            this.ensureActive(run);
+            run.machine.transition(state);
+        }
+
+        notifyError(message) {
+            if (this.message?.error) this.message.error(message);
+        }
+
+        start(entry) {
+            const normalized = ReservationCore.normalizeReservationEntry(entry);
+            const key = this.getEntryKey(normalized);
+            if (this.lastCompletedKey === key && this.machine?.state === 'completed') {
+                return Promise.resolve(this.machine);
+            }
+            if (this.currentRun?.key === key && this.currentRun.guard.isActive() &&
+                !['completed', 'failed'].includes(this.currentRun.machine.state)) {
+                return this.currentRun.promise;
+            }
+            if (this.currentRun?.guard.isActive() &&
+                !['completed', 'failed'].includes(this.currentRun.machine.state)) {
+                this.currentRun.guard.invalidate();
+            }
+            const machine = new ReservationStateMachine(
+                `reservation-${Date.now()}-${Math.random()}`
+            );
+            const run = { machine, guard: machine.guard, entry: normalized, key };
+            this.currentRun = run;
+            this.machine = machine;
+            run.promise = this.run(run);
+            return run.promise;
+        }
+
+        async run(run) {
+            try {
+                this.transition(run, 'filling-profile');
+                await this.fillProfile(run.entry);
+                this.transition(run, 'selecting-region');
+                this.transition(run, 'searching-branch');
+                await this.adapter.findAndSelectBestBranch({
+                    province: run.entry.province,
+                    city: run.entry.city,
+                    district: run.entry.district
+                });
+                this.transition(run, 'filling-amount');
+                this.transition(run, 'visual-verification');
+                const captcha = new ManualCaptchaProvider(this.adapter);
+                const sms = new SmsProvider(this.adapter, run.guard);
+                const verification = new VerificationCoordinator(captcha, sms);
+                await verification.waitForCaptcha(run.guard);
+                this.ensureActive(run);
+                if (!/^1[3-9]\d{9}$/u.test(run.entry.mobile)) {
+                    throw new Error('手机号格式不正确');
+                }
+                this.transition(run, 'requesting-sms');
+                verification.requestSms(run.guard);
+                this.transition(run, 'waiting-sms');
+                await verification.waitForSms(run.guard);
+                this.ensureActive(run);
+                this.transition(run, 'consenting');
+                if (!this.adapter.fillConsent()) throw new Error('未找到协议勾选框');
+                this.transition(run, 'submitting');
+                if (!this.adapter.submitOnce(run.guard)) throw new Error('未找到可用提交按钮');
+                this.transition(run, 'completed');
+                this.lastCompletedKey = run.key;
+                return run.machine;
+            } catch (error) {
+                const reason = error instanceof Error ? error.message : '预约流程失败';
+                if (run.machine.state !== 'completed' && run.machine.state !== 'failed') {
+                    run.machine.fail(reason);
+                    this.notifyError(reason);
+                }
+                return run.machine;
+            }
         }
     }
 
@@ -1103,7 +1311,12 @@ if (typeof module !== 'undefined' && module.exports) {
             waitForMutation,
             ReservationCore,
             CcbReservationAdapter,
-            IcbcReservationAdapter
+            IcbcReservationAdapter,
+            CaptchaProvider,
+            ManualCaptchaProvider,
+            SmsProvider,
+            VerificationCoordinator,
+            ReservationCoordinator
         };
         return;
     }
@@ -1475,7 +1688,7 @@ if (typeof module !== 'undefined' && module.exports) {
                 const cleaned = dataArray.map(entry => ReservationCore.normalizeReservationEntry(entry)).filter(entry => {
                     const hasMainFields = entry.name || entry.idCard || entry.mobile;
                     if (!hasMainFields) {
-                        console.log('[数据清洗] 过滤无效数据:', entry);
+                    console.log('[数据清洗] 过滤空记录');
                     }
                     return hasMainFields;
                 });
@@ -1516,7 +1729,7 @@ if (typeof module !== 'undefined' && module.exports) {
                             deduplicated.push(entry);
                         } else {
                             duplicateCount++;
-                            console.log('[数据去重] 发现重复数据:', entry.name, entry.idCard, entry.mobile);
+                            console.log('[数据去重] 发现重复记录');
                         }
                     } else {
                         deduplicated.push(entry);
@@ -1590,7 +1803,7 @@ if (typeof module !== 'undefined' && module.exports) {
                     if (entry.name) {
                         const validation = onValidate(entry);
                         if (validation.valid) {
-                            console.log('[姓名按钮点击] entry:', entry);
+                            console.log('[姓名按钮点击] 开始预约流程');
                             fillFormCallback(entry);
                         } else {
                             messageCallback.error(validation.message);
@@ -1751,7 +1964,7 @@ if (typeof module !== 'undefined' && module.exports) {
 
                 copyButton.addEventListener('click', () => {
                     const inputValue = input.value;
-                    console.log('[复制按钮点击] 字段:', field, '值:', inputValue);
+                console.log('[复制按钮点击] 字段:', field);
                     if (inputValue) {
                         navigator.clipboard.writeText(inputValue)
                             .then(() => {
@@ -1763,7 +1976,7 @@ if (typeof module !== 'undefined' && module.exports) {
                                     message = `${name} 手机号已复制`;
                                 }
                                 messageCallback.success(message);
-                                console.log('[复制按钮点击] 复制成功:', message);
+                                console.log('[复制按钮点击] 复制成功');
                             })
                             .catch((err) => {
                                 console.error('[复制按钮点击] 复制失败:', err);
@@ -2293,7 +2506,6 @@ if (typeof module !== 'undefined' && module.exports) {
                     }, duration);
                 });
 
-                console.log(`[Message ${type.toUpperCase()}]`, message);
                 return msg;
             },
             close(msg) {
@@ -2325,15 +2537,8 @@ if (typeof module !== 'undefined' && module.exports) {
         const data = [];
 
         // 填充表单功能
-        function fillForm(entry) {
-            console.log('=== 开始填充 ===');
-            console.log('填充内容:', entry);
-            console.log('姓名:', entry.name);
-            console.log('身份证:', entry.idCard);
-            console.log('手机号:', entry.mobile);
-            console.log('网点:', entry.branch);
-            console.log('数量:', entry.amount);
-            console.log('================');
+        function fillBasicForm(entry, { silent = false } = {}) {
+            console.log('=== 开始填充表单 ===');
 
             if (!entry.name && !entry.idCard && !entry.mobile && !entry.branch && !entry.amount) {
                 Message.error('请至少填写一项信息！');
@@ -2376,15 +2581,17 @@ if (typeof module !== 'undefined' && module.exports) {
                     mobileElement = findElementSmart('mobile');
                 }
                 if (mobileElement) {
-                    setTimeout(() => {
+                    const fillMobile = () => {
                         fillElement(mobileElement, entry.mobile, '手机号');
-                    }, 300);
+                    };
+                    if (silent) fillMobile();
+                    else setTimeout(fillMobile, 300);
                 } else {
                     console.log('[填充] 手机号元素未找到');
                 }
             }
 
-            if (entry.branch) {
+            if (entry.branch && !silent) {
                 setTimeout(() => {
                     console.log('[填充] 查找网点元素');
                     let branchElement = findElementSmart('branch');
@@ -2396,7 +2603,7 @@ if (typeof module !== 'undefined' && module.exports) {
                 }, 600);
             }
 
-            if (entry.amount) {
+            if (entry.amount && !silent) {
                 setTimeout(() => {
                     console.log('[填充] 查找数量元素');
                     let amountElement = findElement(ELEMENT_SELECTORS.amount);
@@ -2412,14 +2619,44 @@ if (typeof module !== 'undefined' && module.exports) {
                 }, 900);
             }
 
-            Message.success('填充完成！');
+            if (!silent) Message.success('填充完成！');
+        }
+
+        let reservationCoordinator = null;
+
+        function detectReservationAdapter() {
+            const host = String(window.location.hostname || '').toLowerCase();
+            if (/(^|\.)ccb\.com$/u.test(host)) {
+                const adapter = new CcbReservationAdapter(document);
+                return adapter.matches() ? adapter : null;
+            }
+            if (/(^|\.)icbc\.com\.cn$/u.test(host)) {
+                const adapter = new IcbcReservationAdapter(document);
+                return adapter.matches() ? adapter : null;
+            }
+            return null;
+        }
+
+        async function fillForm(entry) {
+            const adapter = detectReservationAdapter();
+            if (!adapter) {
+                fillBasicForm(entry);
+                return;
+            }
+            if (!reservationCoordinator || reservationCoordinator.adapter !== adapter) {
+                reservationCoordinator = new ReservationCoordinator(adapter, {
+                    message: Message,
+                    fillProfile: profile => fillBasicForm(profile, { silent: true })
+                });
+            }
+            return reservationCoordinator.start(entry);
         }
 
         function findElement(selectorList) {
             for (const selector of selectorList) {
                 let element = document.querySelector(selector);
                 if (element) {
-                    console.log('[findElement] 找到元素:', selector, element);
+                    console.log('[findElement] 找到字段元素:', selector);
                     return element;
                 }
             }
@@ -2462,7 +2699,7 @@ if (typeof module !== 'undefined' && module.exports) {
                         (inputId.includes('客户') && inputId.includes('姓名')) ||
                         (inputName.includes('客户') && inputName.includes('姓名'))
                     ) {
-                        console.log('[findElementSmart] 找到姓名元素:', element, { inputId, inputName, inputPlaceholder, inputLabel });
+                        console.log('[findElementSmart] 找到姓名元素');
                         return element;
                     }
                 }
@@ -2487,7 +2724,7 @@ if (typeof module !== 'undefined' && module.exports) {
                             inputId.includes('branchid') || inputName.includes('branchid')) {
                             continue;
                         }
-                        console.log('[findElementSmart] 找到身份证元素:', element, { inputId, inputName, inputPlaceholder, inputLabel });
+                        console.log('[findElementSmart] 找到身份证元素');
                         return element;
                     }
                 }
@@ -2511,7 +2748,7 @@ if (typeof module !== 'undefined' && module.exports) {
                         (inputPlaceholder.includes('客户') && (inputPlaceholder.includes('手机') || inputPlaceholder.includes('电话'))) ||
                         (inputLabel.includes('客户') && (inputLabel.includes('手机') || inputLabel.includes('电话')))
                     ) {
-                        console.log('[findElementSmart] 找到手机号元素:', element, { inputId, inputName, inputPlaceholder, inputLabel });
+                        console.log('[findElementSmart] 找到手机号元素');
                         return element;
                     }
                 }
@@ -2531,7 +2768,7 @@ if (typeof module !== 'undefined' && module.exports) {
                         (inputId.includes('选择') && (inputId.includes('网点') || inputId.includes('银行'))) ||
                         (inputName.includes('选择') && (inputName.includes('网点') || inputName.includes('银行')))
                     ) {
-                        console.log('[findElementSmart] 找到网点元素:', element, { inputId, inputName, inputPlaceholder, inputLabel });
+                        console.log('[findElementSmart] 找到网点元素');
                         return element;
                     }
                 }
@@ -2556,7 +2793,7 @@ if (typeof module !== 'undefined' && module.exports) {
                         (inputPlaceholder.includes('预约') && (inputPlaceholder.includes('数量') || inputPlaceholder.includes('amount'))) ||
                         (inputLabel.includes('预约') && (inputLabel.includes('数量') || inputLabel.includes('amount')))
                     ) {
-                        console.log('[findElementSmart] 找到数量元素:', element, { inputId, inputName, inputPlaceholder, inputLabel });
+                        console.log('[findElementSmart] 找到数量元素');
                         return element;
                     }
                 }
@@ -2568,10 +2805,10 @@ if (typeof module !== 'undefined' && module.exports) {
 
         // 统一的填充函数（支持多种元素类型）
         function fillElement(element, value, fieldName) {
-            console.log('[fillElement] 填充字段:', fieldName, '值:', value);
+            console.log('[fillElement] 填充字段:', fieldName);
             try {
                 const tagName = element.tagName.toLowerCase();
-                console.log('[fillElement] 元素类型:', tagName, '元素:', element);
+                console.log('[fillElement] 元素类型:', tagName);
 
                 if (tagName === 'input' || tagName === 'textarea') {
                     const nativeInputValueSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
@@ -2647,7 +2884,7 @@ if (typeof module !== 'undefined' && module.exports) {
                 Message.success(`${fieldName}已填充（请验证）`);
 
             } catch (error) {
-                console.error('[fillElement] 填充错误:', error);
+                console.error('[fillElement] 填充错误');
                 Message.error(`${fieldName}填充失败，请手动输入`);
             }
         }
@@ -3017,8 +3254,7 @@ if (typeof module !== 'undefined' && module.exports) {
         }
 
         let savedData = GM_getValue('formData', []);
-        console.log('[数据初始化] 保存的数据:', savedData);
-        console.log('[数据初始化] 数据类型:', typeof savedData);
+        console.log('[数据初始化] 检查保存数据');
 
         if (!savedData || savedData.length === 0) {
             console.log('[数据初始化] 没有找到保存的数据或数据为空');
@@ -3034,7 +3270,6 @@ if (typeof module !== 'undefined' && module.exports) {
                     parsedData = [];
                 } else {
                     parsedData = parsedData.map(entry => ReservationCore.normalizeReservationEntry(entry));
-                    console.log('[数据初始化] 解析后的数据:', parsedData);
                     console.log('[数据初始化] 数据条数:', parsedData.length);
 
                     // 使用 cleanData 函数清洗数据

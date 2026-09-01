@@ -1,5 +1,12 @@
 const testCases = [];
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+async function waitForBrowserCondition(predicate, timeoutMs = 1000) {
+    const deadline = Date.now() + timeoutMs;
+    while (!predicate()) {
+        if (Date.now() >= deadline) throw new Error('测试等待超时');
+        await new Promise(resolve => setTimeout(resolve, 10));
+    }
+}
 const validEntry = {
     name: '测试用户',
     idCard: '110101199001011234',
@@ -17,6 +24,51 @@ function setNativeValue(input, value) {
     setter.call(input, value);
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+function installVerificationFixture({ bank = 'ccb', branches = [{ name: '鼓楼甲', district: '鼓楼区', quota: 12 }], challenge = false } = {}) {
+    if (bank === 'ccb') {
+        installCcbFixture({ preferred: '鼓楼区', branches });
+    } else {
+        installIcbcFixture({ preferred: '鼓楼区', branches });
+    }
+    const fixture = document.querySelector('#fixture');
+    if (bank === 'ccb') {
+        const image = document.createElement('img');
+        image.id = 'fujiama';
+        image.src = 'data:image/png;base64,iVBORw0KGgo=';
+        fixture.appendChild(image);
+        const visualCode = document.createElement('input');
+        visualCode.id = 'VERYCODE';
+        fixture.appendChild(visualCode);
+    }
+    const smsButton = document.createElement('button');
+    smsButton.id = bank === 'ccb' ? 'to_code' : 'sendSmsCode';
+    const smsInput = document.createElement('input');
+    smsInput.id = bank === 'ccb' ? 'MOBILE_CODE' : 'smsCode';
+    const consent = document.createElement('input');
+    consent.id = 'NOTICECHECK';
+    consent.type = 'checkbox';
+    const submit = document.createElement('button');
+    submit.id = 'submitButton';
+    const counters = { sms: 0, submit: 0 };
+    smsButton.addEventListener('click', () => { counters.sms += 1; });
+    submit.addEventListener('click', () => { counters.submit += 1; });
+    fixture.append(smsButton, smsInput, consent, submit);
+    if (challenge) {
+        const challengeElement = document.createElement('div');
+        challengeElement.id = 'icbc-captcha-close';
+        fixture.appendChild(challengeElement);
+    }
+    return { counters, challenge: fixture.querySelector('#icbc-captcha-close') };
+}
+
+function createTestCoordinator(bank) {
+    const { CcbReservationAdapter, IcbcReservationAdapter, ReservationCoordinator } = window.__JINIANBI_TEST__;
+    const adapter = bank === 'ccb'
+        ? new CcbReservationAdapter(document)
+        : new IcbcReservationAdapter(document);
+    return new ReservationCoordinator(adapter, { fillProfile: async () => {} });
 }
 
 function browserTest(name, run) {
@@ -1048,6 +1100,75 @@ browserTest('工行选项入口拒绝无效 document 并返回中文 Error', asy
     if (!(error instanceof Error) || error.message !== '工行页面结构不受支持') {
         throw new Error(`无效 document 未返回预期错误：${error?.message || '未报错'}`);
     }
+});
+
+browserTest('验证码就绪后只发送一次短信并只提交一次', async () => {
+    const { counters } = installVerificationFixture();
+    const coordinator = createTestCoordinator('ccb');
+    const run = coordinator.start(validEntry);
+    await tick();
+    if (counters.sms !== 0) throw new Error('验证码前发送了短信');
+    setNativeValue(document.querySelector('#VERYCODE'), 'A1B2C');
+    await waitForBrowserCondition(() => counters.sms === 1);
+    if (counters.sms !== 1) throw new Error(`短信发送次数 ${counters.sms}`);
+    setNativeValue(document.querySelector('#MOBILE_CODE'), '123456');
+    await run;
+    await coordinator.start(validEntry);
+    if (counters.submit !== 1) throw new Error(`提交次数 ${counters.submit}`);
+});
+
+browserTest('重复启动正在运行的预约不会重复发送短信或提交', async () => {
+    const { counters } = installVerificationFixture();
+    const coordinator = createTestCoordinator('ccb');
+    const first = coordinator.start(validEntry);
+    await tick();
+    const second = coordinator.start(validEntry);
+    await waitForBrowserCondition(() => coordinator.machine?.state === 'visual-verification');
+    setNativeValue(document.querySelector('#VERYCODE'), 'A1B2C');
+    await waitForBrowserCondition(() => counters.sms === 1);
+    setNativeValue(document.querySelector('#MOBILE_CODE'), '123456');
+    await Promise.all([first, second]);
+    if (counters.sms !== 1 || counters.submit !== 1) {
+        throw new Error(`外部动作次数异常：短信 ${counters.sms}，提交 ${counters.submit}`);
+    }
+});
+
+browserTest('工行点选验证码出现时暂停，挑战消失后继续', async () => {
+    const { counters, challenge } = installVerificationFixture({ bank: 'icbc', challenge: true });
+    const coordinator = createTestCoordinator('icbc');
+    const run = coordinator.start(validEntry);
+    await waitForBrowserCondition(() => coordinator.machine?.state === 'visual-verification');
+    if (coordinator.machine?.state !== 'visual-verification') {
+        throw new Error(`挑战出现时状态为 ${coordinator.machine?.state || 'unknown'}`);
+    }
+    challenge.remove();
+    await waitForBrowserCondition(() => counters.sms === 1);
+    if (counters.sms !== 1) throw new Error('挑战消失后未发送短信');
+    setNativeValue(document.querySelector('#smsCode'), '123456');
+    await run;
+    if (counters.submit !== 1) throw new Error('工行未完成单次提交');
+});
+
+browserTest('全市无库存时不发送短信也不提交', async () => {
+    const { counters } = installVerificationFixture({ branches: [{ name: '鼓楼零', district: '鼓楼区', quota: 0 }] });
+    const coordinator = createTestCoordinator('ccb');
+    await coordinator.start(validEntry);
+    if (counters.sms !== 0 || counters.submit !== 0) {
+        throw new Error(`零库存触发了外部动作：短信 ${counters.sms}，提交 ${counters.submit}`);
+    }
+});
+
+browserTest('ManualCaptchaProvider 暴露 capture、refresh、fill 和就绪接口', async () => {
+    installVerificationFixture();
+    const { CcbReservationAdapter, ManualCaptchaProvider } = window.__JINIANBI_TEST__;
+    const provider = new ManualCaptchaProvider(new CcbReservationAdapter(document));
+    for (const method of ['detect', 'capture', 'refresh', 'fill', 'isReady']) {
+        if (typeof provider[method] !== 'function') throw new Error(`缺少验证码接口 ${method}`);
+    }
+    if (provider.detect() !== 'image' || !provider.capture()?.src) {
+        throw new Error('验证码 capture/detect 未识别图片');
+    }
+    if (!provider.fill('A1B2C') || !provider.isReady()) throw new Error('验证码 fill 未进入就绪');
 });
 
 window.__reservationTestResults = { status: 'running' };
