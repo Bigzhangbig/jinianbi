@@ -234,6 +234,143 @@ function installCcbMobileFixture({ branches }) {
     branchDisplay.addEventListener('click', () => renderBranches(pendingDistrict));
 }
 
+function installIcbcFixture({ preferred, branches, pageLimit = 20 }) {
+    const fixture = document.querySelector('#fixture');
+    fixture.replaceChildren();
+    fixture.dataset.preferred = preferred;
+
+    const form = document.createElement('section');
+    form.className = 'icbc-reservation-form';
+    fixture.appendChild(form);
+    const placeholders = ['请选择省份', '请选择城市', '请选择区县', '请选择网点'];
+    const inputs = new Map();
+    const dropdowns = new Map();
+
+    placeholders.forEach((placeholder, index) => {
+        const field = document.createElement('div');
+        field.className = `icbc-field icbc-field-${index + 1}`;
+        const input = document.createElement('input');
+        input.className = 'el-input__inner';
+        input.placeholder = placeholder;
+        const dropdown = document.createElement('div');
+        dropdown.id = `icbc-dropdown-${index + 1}`;
+        dropdown.className = 'el-select-dropdown';
+        dropdown.hidden = true;
+        input.setAttribute('aria-controls', dropdown.id);
+        field.appendChild(input);
+        form.appendChild(field);
+        fixture.appendChild(dropdown);
+        inputs.set(placeholder, input);
+        dropdowns.set(placeholder, dropdown);
+    });
+
+    const amount = document.createElement('input');
+    amount.placeholder = '请输入预约数量';
+    amount.className = 'el-input__inner';
+    form.appendChild(amount);
+    const limit = document.createElement('p');
+    limit.textContent = `预约数量上限为${pageLimit}枚`;
+    form.appendChild(limit);
+
+    const defaultCity = '福州市';
+    const branchCity = branch => branch.city === undefined ? defaultCity : branch.city;
+    let selectedCity = '';
+    let selectedDistrict = '';
+
+    const setInputValue = (input, value) => {
+        setNativeValue(input, value);
+        input.setAttribute('value', value);
+    };
+    const hideDropdowns = () => {
+        dropdowns.forEach(dropdown => { dropdown.hidden = true; });
+    };
+    const createOption = ({ text, disabled = false, city, onClick }) => {
+        const option = document.createElement('div');
+        option.className = 'el-select-dropdown__item';
+        if (disabled) option.classList.add('is-disabled');
+        if (city) option.dataset.cityName = city;
+        option.textContent = text;
+        option.addEventListener('click', () => {
+            if (disabled || !option.isConnected) return;
+            onClick(option);
+            hideDropdowns();
+        });
+        return option;
+    };
+    const showOptions = (placeholder, options) => {
+        const dropdown = dropdowns.get(placeholder);
+        hideDropdowns();
+        dropdown.replaceChildren(...options);
+        dropdown.hidden = false;
+    };
+
+    inputs.get('请选择省份').addEventListener('click', () => {
+        showOptions('请选择省份', [createOption({
+            text: '福建省',
+            onClick: () => {
+                setInputValue(inputs.get('请选择省份'), '福建省');
+                setInputValue(inputs.get('请选择城市'), '');
+                setInputValue(inputs.get('请选择区县'), '');
+                setInputValue(inputs.get('请选择网点'), '');
+            }
+        })]);
+    });
+    inputs.get('请选择城市').addEventListener('click', () => {
+        showOptions('请选择城市', [
+            createOption({
+                text: '福州市',
+                city: '福州市',
+                onClick: () => {
+                    selectedCity = '福州市';
+                    setInputValue(inputs.get('请选择城市'), selectedCity);
+                    setInputValue(inputs.get('请选择区县'), '');
+                    setInputValue(inputs.get('请选择网点'), '');
+                }
+            }),
+            createOption({
+                text: '北京市',
+                city: '北京市',
+                onClick: () => {
+                    selectedCity = '北京市';
+                    setInputValue(inputs.get('请选择城市'), selectedCity);
+                    setInputValue(inputs.get('请选择区县'), '');
+                    setInputValue(inputs.get('请选择网点'), '');
+                }
+            })
+        ]);
+    });
+    inputs.get('请选择区县').addEventListener('click', () => {
+        const districts = [...new Set(branches.map(branch => branch.district))];
+        showOptions('请选择区县', districts.map(district => {
+            const city = branchCity(branches.find(branch => branch.district === district));
+            return createOption({
+                text: district,
+                city,
+                onClick: () => {
+                    selectedDistrict = district;
+                    setInputValue(inputs.get('请选择区县'), district);
+                    setInputValue(inputs.get('请选择网点'), '');
+                }
+            });
+        }));
+    });
+    inputs.get('请选择网点').addEventListener('click', () => {
+        const options = branches
+            .filter(branch => branch.district === selectedDistrict)
+            .map(branch => createOption({
+                text: `额度为${branch.quota} ${branch.name}`,
+                disabled: branch.quota === 0,
+                city: branchCity(branch),
+                onClick: () => {
+                    setInputValue(inputs.get('请选择网点'), branch.name);
+                    fixture.dataset.selectedBranch = branch.name;
+                    fixture.dataset.selectedCity = selectedCity;
+                }
+            }));
+        showOptions('请选择网点', options);
+    });
+}
+
 browserTest('状态按定义顺序推进且旧运行失效', async () => {
     const { ReservationStateMachine } = window.__JINIANBI_TEST__;
     const machine = new ReservationStateMachine();
@@ -601,6 +738,164 @@ browserTest('建行禁用提交不消费单次运行门闩', async () => {
     button.classList.remove('unable');
     if (!adapter.submitOnce(guard) || clicks !== 1) {
         throw new Error('禁用提交消费了单次运行门闩');
+    }
+});
+
+browserTest('工行优先预设区县并按页面上限填写数量', async () => {
+    installIcbcFixture({
+        preferred: '鼓楼区',
+        pageLimit: 12,
+        branches: [
+            { name: '鼓楼甲支行', district: '鼓楼区', quota: 8 },
+            { name: '鼓楼乙支行', district: '鼓楼区', quota: 18 },
+            { name: '仓山高额支行', district: '仓山区', quota: 20 }
+        ]
+    });
+    const adapter = new window.__JINIANBI_TEST__.IcbcReservationAdapter(document);
+    const selected = await adapter.findAndSelectBestBranch({
+        province: '福建省', city: '福州市', district: '鼓楼区'
+    });
+    if (selected.name !== '鼓楼乙支行') throw new Error(`误选 ${selected.name}`);
+    if (document.querySelector('#fixture').dataset.selectedBranch !== '鼓楼乙支行') {
+        throw new Error('未通过真实网点点击完成选择');
+    }
+    if (document.querySelector('[placeholder="请输入预约数量"]').value !== '12') {
+        throw new Error('数量未按页面上限填写');
+    }
+});
+
+browserTest('工行跳过零额度并选择同城最高额度网点', async () => {
+    installIcbcFixture({
+        preferred: '鼓楼区',
+        branches: [
+            { name: '鼓楼零额度', district: '鼓楼区', quota: 0 },
+            { name: '仓山支行', district: '仓山区', quota: 11 },
+            { name: '晋安支行', district: '晋安区', quota: 18 }
+        ]
+    });
+    const adapter = new window.__JINIANBI_TEST__.IcbcReservationAdapter(document);
+    const selected = await adapter.findAndSelectBestBranch({
+        province: '福建省', city: '福州市', district: '鼓楼区'
+    });
+    if (selected.name !== '晋安支行') throw new Error(`误选 ${selected.name}`);
+    if (document.querySelector('#fixture').dataset.selectedBranch !== '晋安支行') {
+        throw new Error('未触发晋安支行真实点击');
+    }
+});
+
+browserTest('工行回退严格排除跨市和归属不明网点', async () => {
+    installIcbcFixture({
+        preferred: '鼓楼区',
+        branches: [
+            { name: '鼓楼零额度', district: '鼓楼区', quota: 0 },
+            { name: '仓山同城支行', district: '仓山区', quota: 9 },
+            { name: '北京陈旧支行', district: '仓山区', quota: 30, city: '北京市' },
+            { name: '归属不明支行', district: '仓山区', quota: 40, city: null }
+        ]
+    });
+    const adapter = new window.__JINIANBI_TEST__.IcbcReservationAdapter(document);
+    const selected = await adapter.findAndSelectBestBranch({
+        province: '福建省', city: '福州市', district: '鼓楼区'
+    });
+    if (selected.name !== '仓山同城支行') throw new Error(`跨市或未知误选 ${selected.name}`);
+});
+
+browserTest('工行同额网点按页面顺序选择', async () => {
+    installIcbcFixture({
+        preferred: '鼓楼区',
+        branches: [
+            { name: '鼓楼零额度', district: '鼓楼区', quota: 0 },
+            { name: '仓山先出现支行', district: '仓山区', quota: 18 },
+            { name: '晋安后出现支行', district: '晋安区', quota: 18 }
+        ]
+    });
+    const adapter = new window.__JINIANBI_TEST__.IcbcReservationAdapter(document);
+    const selected = await adapter.findAndSelectBestBranch({
+        province: '福建省', city: '福州市', district: '鼓楼区'
+    });
+    if (selected.name !== '仓山先出现支行') throw new Error(`同额误选 ${selected.name}`);
+});
+
+browserTest('工行回退必须点击当前渲染的网点节点', async () => {
+    installIcbcFixture({
+        preferred: '鼓楼区',
+        branches: [
+            { name: '鼓楼零额度', district: '鼓楼区', quota: 0 },
+            { name: '仓山回退支行', district: '仓山区', quota: 16 },
+            { name: '晋安较低支行', district: '晋安区', quota: 8 }
+        ]
+    });
+    const adapter = new window.__JINIANBI_TEST__.IcbcReservationAdapter(document);
+    const selected = await adapter.findAndSelectBestBranch({
+        province: '福建省', city: '福州市', district: '鼓楼区'
+    });
+    if (selected.name !== '仓山回退支行') throw new Error(`误选 ${selected.name}`);
+    if (document.querySelector('#fixture').dataset.selectedBranch !== '仓山回退支行') {
+        throw new Error('未点击当前渲染的回退网点');
+    }
+});
+
+browserTest('工行全市零额度时明确报错', async () => {
+    installIcbcFixture({
+        preferred: '鼓楼区',
+        branches: [
+            { name: '鼓楼零额度', district: '鼓楼区', quota: 0 },
+            { name: '仓山零额度', district: '仓山区', quota: 0 }
+        ]
+    });
+    const adapter = new window.__JINIANBI_TEST__.IcbcReservationAdapter(document);
+    let error;
+    try {
+        await adapter.findAndSelectBestBranch({
+            province: '福建省', city: '福州市', district: '鼓楼区'
+        });
+    } catch (caught) {
+        error = caught;
+    }
+    if (!(error instanceof Error) || error.message !== '全市暂无可预约网点') {
+        throw new Error(`未返回预期错误：${error?.message || '未报错'}`);
+    }
+});
+
+browserTest('工行网点入口拒绝缺少城市的配置', async () => {
+    installIcbcFixture({ preferred: '鼓楼区', branches: [] });
+    const adapter = new window.__JINIANBI_TEST__.IcbcReservationAdapter(document);
+    let error;
+    try {
+        await adapter.findAndSelectBestBranch({
+            province: '福建省', city: '', district: '鼓楼区'
+        });
+    } catch (caught) {
+        error = caught;
+    }
+    if (!(error instanceof Error) || error.message !== '地区配置不完整') {
+        throw new Error(`缺少城市未返回预期错误：${error?.message || '未报错'}`);
+    }
+});
+
+browserTest('工行网点列表入口拒绝无效 document 并返回中文 Error', async () => {
+    const adapter = new window.__JINIANBI_TEST__.IcbcReservationAdapter(null);
+    let error;
+    try {
+        await adapter.listBranchesForDistrict('鼓楼区');
+    } catch (caught) {
+        error = caught;
+    }
+    if (!(error instanceof Error) || error.message !== '工行页面结构不受支持') {
+        throw new Error(`无效 document 未返回预期错误：${error?.message || '未报错'}`);
+    }
+});
+
+browserTest('工行选项入口拒绝无效 document 并返回中文 Error', async () => {
+    const adapter = new window.__JINIANBI_TEST__.IcbcReservationAdapter(null);
+    let error;
+    try {
+        await adapter.selectElementOption('请选择省份', '福建省');
+    } catch (caught) {
+        error = caught;
+    }
+    if (!(error instanceof Error) || error.message !== '工行页面结构不受支持') {
+        throw new Error(`无效 document 未返回预期错误：${error?.message || '未报错'}`);
     }
 });
 

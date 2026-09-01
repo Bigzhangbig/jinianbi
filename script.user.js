@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         纪念币预约辅助工具
 // @namespace    http://tampermonkey.net/
-// @version      2.2.19
+// @version      2.2.20
 // @description  纪念币预约辅助工具，支持数据导入导出、智能填充、格式验证等功能，提升预约效率
 // @author       jiangbkvir
 // @include      *://*.ccb.com/*
@@ -672,12 +672,374 @@ if (typeof module !== 'undefined' && module.exports) {
         }
     }
 
+    class IcbcReservationAdapter {
+        constructor(pageDocument) {
+            this.document = pageDocument;
+            this.currentCity = '';
+            this.currentDistrictNames = [];
+            this.pageOrderByBranch = new Map();
+            this.nextPageOrder = 0;
+        }
+
+        validatePage() {
+            if (!this.document || typeof this.document.querySelector !== 'function' ||
+                !this.document.documentElement) {
+                throw new Error('工行页面结构不受支持');
+            }
+        }
+
+        validateRegion(region) {
+            if (!region || typeof region !== 'object') {
+                throw new Error('地区配置不完整');
+            }
+            const normalized = {};
+            for (const field of ['province', 'city', 'district']) {
+                if (typeof region[field] !== 'string' || !region[field].trim()) {
+                    throw new Error('地区配置不完整');
+                }
+                normalized[field] = region[field].trim();
+            }
+            return normalized;
+        }
+
+        matches() {
+            return ['请选择省份', '请选择城市', '请选择区县', '请选择网点']
+                .every(placeholder => Boolean(this.getInput(placeholder)));
+        }
+
+        dispatchNativeEvents(element) {
+            const EventConstructor = element.ownerDocument?.defaultView?.Event || Event;
+            element.dispatchEvent(new EventConstructor('input', { bubbles: true }));
+            element.dispatchEvent(new EventConstructor('change', { bubbles: true }));
+        }
+
+        getInput(inputPlaceholder) {
+            if (!this.document || typeof this.document.querySelectorAll !== 'function') return null;
+            return [...this.document.querySelectorAll('input.el-input__inner[placeholder]')]
+                .find(input => input.getAttribute('placeholder') === inputPlaceholder) || null;
+        }
+
+        isVisible(element) {
+            if (!element || element.closest('[hidden], [aria-hidden="true"]')) return false;
+            const view = element.ownerDocument?.defaultView;
+            const style = view?.getComputedStyle?.(element);
+            return !style || (style.display !== 'none' && style.visibility !== 'hidden');
+        }
+
+        getDropdown(input) {
+            const controlledIds = String(
+                input.getAttribute('aria-controls') || input.getAttribute('aria-owns') || ''
+            ).split(/\s+/u).filter(Boolean);
+            for (const id of controlledIds) {
+                const dropdown = this.document.getElementById(id);
+                if (this.isVisible(dropdown)) return dropdown;
+            }
+            const visibleDropdowns = [...this.document.querySelectorAll('.el-select-dropdown')]
+                .filter(dropdown => this.isVisible(dropdown));
+            return visibleDropdowns.at(-1) || null;
+        }
+
+        getVisibleOptions(input) {
+            const dropdown = this.getDropdown(input);
+            if (!dropdown) return [];
+            return [...dropdown.querySelectorAll('.el-select-dropdown__item')]
+                .filter(option => this.isVisible(option));
+        }
+
+        isEnabledOption(option) {
+            if (option.classList.contains('is-disabled') ||
+                option.getAttribute('aria-disabled') === 'true') return false;
+            return !/额度为\s*0(?:\D|$)/u.test(option.textContent || '');
+        }
+
+        async openElementOptions(inputPlaceholder) {
+            this.validatePage();
+            if (typeof inputPlaceholder !== 'string' || !inputPlaceholder.trim()) {
+                throw new Error('工行选项配置不完整');
+            }
+            const input = this.getInput(inputPlaceholder);
+            if (!input) throw new Error(`未找到工行选择框：${inputPlaceholder}`);
+            input.click();
+            this.dispatchNativeEvents(input);
+            let options = this.getVisibleOptions(input);
+            if (!options.length) {
+                try {
+                    await waitForMutation(this.document.documentElement, () => {
+                        options = this.getVisibleOptions(input);
+                        return options.length > 0;
+                    });
+                } catch (_error) {
+                    throw new Error(`未找到工行选项：${inputPlaceholder}`);
+                }
+            }
+            return { input, options };
+        }
+
+        async selectElementOption(inputPlaceholder, text) {
+            this.validatePage();
+            if (typeof text !== 'string' || !text.trim()) {
+                throw new Error('工行选项配置不完整');
+            }
+            const input = this.getInput(inputPlaceholder);
+            if (!input) throw new Error(`未找到工行选择框：${inputPlaceholder}`);
+            const wanted = ReservationCore.normalizeRegionName(text);
+            if (ReservationCore.normalizeRegionName(input.value) === wanted) return;
+            const { options } = await this.openElementOptions(inputPlaceholder);
+            const option = options.find(candidate =>
+                this.isEnabledOption(candidate) &&
+                ReservationCore.normalizeRegionName(candidate.textContent) === wanted
+            );
+            if (!option) throw new Error(`未找到工行选项：${text}`);
+            const previousValue = input.value;
+            option.click();
+            this.dispatchNativeEvents(option);
+            this.dispatchNativeEvents(input);
+            try {
+                await waitForMutation(this.document.documentElement, () =>
+                    input.value !== previousValue &&
+                    ReservationCore.normalizeRegionName(input.value) === wanted
+                );
+            } catch (_error) {
+                throw new Error(`工行选项联动失败：${text}`);
+            }
+        }
+
+        getOptionCity(option) {
+            return String(
+                option.dataset?.cityName || option.dataset?.city ||
+                option.dataset?.parentCity || option.getAttribute('data-city-name') ||
+                option.getAttribute('data-parent-city') || ''
+            ).trim();
+        }
+
+        filterCurrentCityOptions(options) {
+            const withOwnership = options.filter(option => this.getOptionCity(option));
+            if (!withOwnership.length) return options;
+            const current = ReservationCore.normalizeRegionName(this.currentCity);
+            return options.filter(option =>
+                ReservationCore.normalizeRegionName(this.getOptionCity(option)) === current
+            );
+        }
+
+        parseBranchOption(option, district) {
+            const text = option.textContent.trim();
+            const quotaMatch = text.match(/额度为\s*(\d+)/u);
+            const quota = Number(quotaMatch?.[1] || 0);
+            const name = text.replace(/^.*?额度为\s*\d+\s*/u, '').trim();
+            return { option, name, district, quota };
+        }
+
+        async readCurrentCityDistricts() {
+            const { options } = await this.openElementOptions('请选择区县');
+            const districts = this.filterCurrentCityOptions(
+                options.filter(option => this.isEnabledOption(option))
+            ).map(option => option.textContent.trim()).filter(Boolean);
+            return [...new Set(districts)];
+        }
+
+        async listBranchesForDistrict(district) {
+            this.validatePage();
+            if (typeof district !== 'string' || !district.trim()) {
+                throw new Error('区县配置不完整');
+            }
+            if (!this.currentCity) throw new Error('请先选择预约城市');
+            const wantedDistrict = ReservationCore.normalizeRegionName(district);
+            if (!this.currentDistrictNames.some(name =>
+                ReservationCore.normalizeRegionName(name) === wantedDistrict
+            )) return [];
+            await this.selectElementOption('请选择区县', district);
+            const { options } = await this.openElementOptions('请选择网点');
+            return this.filterCurrentCityOptions(options)
+                .filter(option => this.isEnabledOption(option))
+                .map(option => this.parseBranchOption(option, district))
+                .filter(candidate => candidate.quota > 0 && candidate.name)
+                .map(candidate => {
+                    const key = `${district}\u0000${candidate.name}`;
+                    if (!this.pageOrderByBranch.has(key)) {
+                        this.pageOrderByBranch.set(key, this.nextPageOrder);
+                        this.nextPageOrder += 1;
+                    }
+                    return {
+                        name: candidate.name,
+                        district,
+                        quota: candidate.quota,
+                        pageOrder: this.pageOrderByBranch.get(key),
+                        target: candidate.option
+                    };
+                });
+        }
+
+        async activateBranch(branch) {
+            const input = this.getInput('请选择网点');
+            if (!input) throw new Error('未找到工行网点选择框');
+            await this.selectElementOption('请选择区县', branch.district);
+            const { options } = await this.openElementOptions('请选择网点');
+            const target = this.filterCurrentCityOptions(options)
+                .filter(option => this.isEnabledOption(option))
+                .map(option => this.parseBranchOption(option, branch.district))
+                .find(candidate =>
+                    candidate.quota === Number(branch.quota) &&
+                    ReservationCore.normalizeRegionName(candidate.name) ===
+                    ReservationCore.normalizeRegionName(branch.name)
+                )?.option;
+            if (!target) throw new Error(`未找到工行网点：${branch.name}`);
+            const previousValue = input.value;
+            target.click();
+            this.dispatchNativeEvents(target);
+            this.dispatchNativeEvents(input);
+            try {
+                await waitForMutation(this.document.documentElement, () =>
+                    input.value !== previousValue &&
+                    ReservationCore.normalizeRegionName(input.value).includes(
+                        ReservationCore.normalizeRegionName(branch.name)
+                    )
+                );
+            } catch (_error) {
+                throw new Error(`工行网点联动失败：${branch.name}`);
+            }
+        }
+
+        async findAndSelectBestBranch(region) {
+            this.validatePage();
+            const checkedRegion = this.validateRegion(region);
+            this.currentCity = '';
+            this.currentDistrictNames = [];
+            this.pageOrderByBranch = new Map();
+            this.nextPageOrder = 0;
+            await this.selectElementOption('请选择省份', checkedRegion.province);
+            await this.selectElementOption('请选择城市', checkedRegion.city);
+            this.currentCity = checkedRegion.city;
+            this.currentDistrictNames = await this.readCurrentCityDistricts();
+
+            const preferred = await this.listBranchesForDistrict(checkedRegion.district);
+            let selected = ReservationCore.chooseBestBranch(preferred, checkedRegion.district);
+            if (!selected) {
+                const cityBranches = [...preferred];
+                const preferredName = ReservationCore.normalizeRegionName(checkedRegion.district);
+                for (const district of this.currentDistrictNames) {
+                    if (ReservationCore.normalizeRegionName(district) === preferredName) continue;
+                    cityBranches.push(...await this.listBranchesForDistrict(district));
+                }
+                selected = ReservationCore.chooseBestBranch(cityBranches, checkedRegion.district);
+            }
+            if (!selected) throw new Error('全市暂无可预约网点');
+            await this.activateBranch(selected);
+            this.fillAmount(ReservationCore.computeReservationAmount(
+                selected.quota,
+                this.getPageLimit()
+            ));
+            return selected;
+        }
+
+        getPageLimit() {
+            const text = this.document?.body?.textContent || '';
+            const match = text.match(/预约数量上限为\s*(\d+)\s*枚/u);
+            return match ? Number(match[1]) : 20;
+        }
+
+        fillAmount(amount) {
+            this.validatePage();
+            const input = [...this.document.querySelectorAll('input[placeholder]')]
+                .find(candidate => candidate.getAttribute('placeholder') === '请输入预约数量');
+            if (!input) throw new Error('未找到预约数量输入框');
+            const setter = Object.getOwnPropertyDescriptor(
+                input.ownerDocument.defaultView.HTMLInputElement.prototype,
+                'value'
+            )?.set;
+            if (setter) setter.call(input, String(amount));
+            else input.value = String(amount);
+            this.dispatchNativeEvents(input);
+        }
+
+        detectVisualCaptcha() {
+            if (this.document?.querySelector?.(
+                'iframe[src*="captcha"], canvas[data-captcha], .geetest_panel'
+            )) return 'interactive';
+            return this.captureVisualCaptcha() ? 'image' : 'none';
+        }
+
+        captureVisualCaptcha() {
+            const element = this.document?.querySelector?.(
+                '#captchaImg, #verifyCodeImg, img[src*="captcha"], img[src*="verify"]'
+            );
+            return element ? { element, src: element.currentSrc || element.src } : null;
+        }
+
+        refreshVisualCaptcha() {
+            const control = this.document?.querySelector?.(
+                '#refreshCaptcha, .refresh-captcha, [data-action="refresh-captcha"]'
+            ) || this.captureVisualCaptcha()?.element;
+            if (!control) return false;
+            control.click();
+            return true;
+        }
+
+        fillVisualCaptcha(code) {
+            const input = this.document?.querySelector?.(
+                '#captcha, #verifyCode, input[name="verifyCode"], input[placeholder*="验证码"]'
+            );
+            if (!input) return false;
+            input.value = String(code);
+            this.dispatchNativeEvents(input);
+            return true;
+        }
+
+        isVisualCaptchaReady() {
+            if (this.detectVisualCaptcha() === 'none') return true;
+            const input = this.document?.querySelector?.(
+                '#captcha, #verifyCode, input[name="verifyCode"], input[placeholder*="验证码"]'
+            );
+            return Boolean(input?.value.trim());
+        }
+
+        isSmsCodeReady() {
+            const input = this.document?.querySelector?.(
+                '#smsCode, input[name="smsCode"], input[placeholder*="短信验证码"]'
+            );
+            return Boolean(input?.value.trim());
+        }
+
+        isControlEnabled(control) {
+            return Boolean(control) && !control.disabled &&
+                control.getAttribute('aria-disabled') !== 'true' &&
+                !control.classList.contains('is-disabled');
+        }
+
+        requestSmsOnce(guard) {
+            const button = this.document?.querySelector?.(
+                '#sendSmsCode, #getSmsCode, .sms-code-button'
+            );
+            if (!this.isControlEnabled(button) || !guard?.claim('sms')) return false;
+            button.click();
+            return true;
+        }
+
+        fillConsent() {
+            const consent = this.document?.querySelector?.(
+                'input[name="consent"], input[type="checkbox"][class*="agreement"]'
+            );
+            if (!consent) return false;
+            if (!consent.checked) consent.click();
+            return Boolean(consent.checked);
+        }
+
+        submitOnce(guard) {
+            const button = this.document?.querySelector?.(
+                '#submit, #submitButton, .submit-button'
+            );
+            if (!this.isControlEnabled(button) || !guard?.claim('submit')) return false;
+            button.click();
+            return true;
+        }
+    }
+
     if (document.documentElement.dataset.jinianbiTest === 'true') {
         window.__JINIANBI_TEST__ = {
             ReservationStateMachine,
             waitForMutation,
             ReservationCore,
-            CcbReservationAdapter
+            CcbReservationAdapter,
+            IcbcReservationAdapter
         };
         return;
     }
