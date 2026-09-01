@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         纪念币预约辅助工具
 // @namespace    http://tampermonkey.net/
-// @version      2.3.0
+// @version      2.3.1
 // @description  纪念币预约辅助工具，支持数据导入导出、智能填充、格式验证等功能，提升预约效率
 // @author       jiangbkvir
 // @include      *://*.ccb.com/*
@@ -1228,6 +1228,19 @@ if (typeof module !== 'undefined' && module.exports) {
             if (!run.guard.isActive()) throw new Error('预约运行已失效');
         }
 
+        validateProfileMobile(run) {
+            const input = this.adapter.document?.querySelector?.(
+                '#MBLPH_NO, #telInput, #mobile, #mobileNo, #phone, #phoneNumber, #tel, ' +
+                '#reservationMobile, input[name="mobile"], input[name="phone"], ' +
+                'input[name="phoneNumber"], input[name="tel"]'
+            );
+            if (!input) throw new Error('未找到手机号输入框');
+            const value = String(input.value ?? '').trim();
+            if (!/^1[3-9]\d{9}$/u.test(value) || value !== run.entry.mobile) {
+                throw new Error('页面手机号与预约信息不一致');
+            }
+        }
+
         transition(run, state) {
             this.ensureActive(run);
             run.machine.transition(state);
@@ -1265,6 +1278,7 @@ if (typeof module !== 'undefined' && module.exports) {
             try {
                 this.transition(run, 'filling-profile');
                 await this.fillProfile(run.entry);
+                this.validateProfileMobile(run);
                 this.transition(run, 'selecting-region');
                 this.transition(run, 'searching-branch');
                 await this.adapter.findAndSelectBestBranch({
@@ -1287,8 +1301,10 @@ if (typeof module !== 'undefined' && module.exports) {
                 this.transition(run, 'waiting-sms');
                 await verification.waitForSms(run.guard);
                 this.ensureActive(run);
+                await verification.waitForCaptcha(run.guard);
                 this.transition(run, 'consenting');
                 if (!this.adapter.fillConsent()) throw new Error('未找到协议勾选框');
+                await verification.waitForCaptcha(run.guard);
                 this.transition(run, 'submitting');
                 if (!this.adapter.submitOnce(run.guard)) throw new Error('未找到可用提交按钮');
                 this.transition(run, 'completed');
@@ -1428,7 +1444,7 @@ if (typeof module !== 'undefined' && module.exports) {
     function init() {
         console.log('=== 纪念币预约辅助工具启动 ===');
         console.log('当前网站:', window.location.hostname);
-        console.log('当前URL:', window.location.href);
+        // URL is intentionally omitted from logs.
 
         const requiresRegion = ReservationCore.requiresRegionForHost(window.location.hostname);
 
@@ -2050,7 +2066,7 @@ if (typeof module !== 'undefined' && module.exports) {
                 function updateErrorLabel() {
                     const hasEmptyRequired = !entry.name || !entry.idCard || !entry.mobile;
                     const hasFormatError = (entry.idCard && !validateIDCard(entry.idCard)) ||
-                                          (entry.mobile && !validateMobile(entry.mobile));
+                        (entry.mobile && !validateMobile(entry.mobile));
 
                     if (hasEmptyRequired || hasFormatError) {
                         headerRow.style.background = STYLES.COLORS.ERROR_BG;
@@ -2623,18 +2639,28 @@ if (typeof module !== 'undefined' && module.exports) {
         }
 
         let reservationCoordinator = null;
+        let reservationAdapterContext = null;
 
         function detectReservationAdapter() {
             const host = String(window.location.hostname || '').toLowerCase();
-            if (/(^|\.)ccb\.com$/u.test(host)) {
-                const adapter = new CcbReservationAdapter(document);
-                return adapter.matches() ? adapter : null;
+            const bank = /(^|\.)ccb\.com$/u.test(host) ? 'ccb' :
+                /(^|\.)icbc\.com\.cn$/u.test(host) ? 'icbc' : '';
+            if (reservationAdapterContext?.bank === bank &&
+                reservationAdapterContext.document === document &&
+                reservationAdapterContext.adapter) {
+                return reservationAdapterContext.adapter;
             }
-            if (/(^|\.)icbc\.com\.cn$/u.test(host)) {
-                const adapter = new IcbcReservationAdapter(document);
-                return adapter.matches() ? adapter : null;
+            let adapter = null;
+            if (bank === 'ccb') {
+                const candidate = new CcbReservationAdapter(document);
+                adapter = candidate.matches() ? candidate : null;
             }
-            return null;
+            if (bank === 'icbc') {
+                const candidate = new IcbcReservationAdapter(document);
+                adapter = candidate.matches() ? candidate : null;
+            }
+            reservationAdapterContext = { bank, document, adapter };
+            return adapter;
         }
 
         async function fillForm(entry) {

@@ -51,6 +51,9 @@ function installVerificationFixture({ bank = 'ccb', branches = [{ name: '鼓楼�
     consent.type = 'checkbox';
     const submit = document.createElement('button');
     submit.id = 'submitButton';
+    const pageMobile = document.createElement('input');
+    pageMobile.id = 'reservationMobile';
+    fixture.appendChild(pageMobile);
     const counters = { sms: 0, submit: 0 };
     smsButton.addEventListener('click', () => { counters.sms += 1; });
     submit.addEventListener('click', () => { counters.submit += 1; });
@@ -63,12 +66,18 @@ function installVerificationFixture({ bank = 'ccb', branches = [{ name: '鼓楼�
     return { counters, challenge: fixture.querySelector('#icbc-captcha-close') };
 }
 
-function createTestCoordinator(bank) {
+function createTestCoordinator(bank, options = {}) {
     const { CcbReservationAdapter, IcbcReservationAdapter, ReservationCoordinator } = window.__JINIANBI_TEST__;
     const adapter = bank === 'ccb'
         ? new CcbReservationAdapter(document)
         : new IcbcReservationAdapter(document);
-    return new ReservationCoordinator(adapter, { fillProfile: async () => {} });
+    return new ReservationCoordinator(adapter, {
+        ...options,
+        fillProfile: options.fillProfile || (async entry => {
+            const input = document.querySelector('#reservationMobile');
+            if (input) setNativeValue(input, entry.mobile);
+        })
+    });
 }
 
 function browserTest(name, run) {
@@ -1133,6 +1142,25 @@ browserTest('重复启动正在运行的预约不会重复发送短信或提交'
     }
 });
 
+browserTest('新预约记录启动时会使旧运行门闩失效', async () => {
+    const { counters } = installVerificationFixture();
+    const coordinator = createTestCoordinator('ccb');
+    const first = coordinator.start(validEntry);
+    await waitForBrowserCondition(() => coordinator.machine?.state === 'visual-verification');
+    const firstMachine = coordinator.machine;
+    const nextEntry = { ...validEntry, name: '测试用户二', mobile: '13900139000' };
+    const second = coordinator.start(nextEntry);
+    if (firstMachine.guard.isActive()) throw new Error('新运行未使旧门闩失效');
+    await waitForBrowserCondition(() => coordinator.machine?.state === 'visual-verification');
+    setNativeValue(document.querySelector('#VERYCODE'), 'A1B2C');
+    await waitForBrowserCondition(() => counters.sms === 1);
+    setNativeValue(document.querySelector('#MOBILE_CODE'), '123456');
+    await Promise.all([first, second]);
+    if (counters.sms !== 1 || counters.submit !== 1) {
+        throw new Error(`新运行外部动作次数异常：短信 ${counters.sms}，提交 ${counters.submit}`);
+    }
+});
+
 browserTest('工行点选验证码出现时暂停，挑战消失后继续', async () => {
     const { counters, challenge } = installVerificationFixture({ bank: 'icbc', challenge: true });
     const coordinator = createTestCoordinator('icbc');
@@ -1169,6 +1197,53 @@ browserTest('ManualCaptchaProvider 暴露 capture、refresh、fill 和就绪接�
         throw new Error('验证码 capture/detect 未识别图片');
     }
     if (!provider.fill('A1B2C') || !provider.isReady()) throw new Error('验证码 fill 未进入就绪');
+});
+
+browserTest('页面手机号缺失或与预约记录不一致时不发送短信', async () => {
+    const missing = installVerificationFixture();
+    document.querySelector('#reservationMobile').remove();
+    await createTestCoordinator('ccb').start(validEntry);
+    if (missing.counters.sms !== 0) throw new Error('缺少手机号控件仍发送短信');
+
+    const mismatch = installVerificationFixture();
+    await createTestCoordinator('ccb', {
+        fillProfile: async () => setNativeValue(document.querySelector('#reservationMobile'), '13900000000')
+    }).start(validEntry);
+    if (mismatch.counters.sms !== 0) throw new Error('页面手机号不一致仍发送短信');
+});
+
+browserTest('隐藏或禁用短信按钮不消费短信门闩', async () => {
+    installVerificationFixture();
+    const adapter = new window.__JINIANBI_TEST__.CcbReservationAdapter(document);
+    const guard = window.__JINIANBI_TEST__.ReservationCore.createRunGuard('hidden-sms');
+    const button = document.querySelector('#to_code');
+    button.hidden = true;
+    if (adapter.requestSmsOnce(guard)) throw new Error('隐藏短信按钮被点击');
+    if (!guard.claim('sms')) throw new Error('隐藏短信按钮消费了门闩');
+
+    const nextGuard = window.__JINIANBI_TEST__.ReservationCore.createRunGuard('disabled-sms');
+    button.hidden = false;
+    button.disabled = true;
+    if (adapter.requestSmsOnce(nextGuard)) throw new Error('禁用短信按钮被点击');
+    if (!nextGuard.claim('sms')) throw new Error('禁用短信按钮消费了门闩');
+});
+
+browserTest('短信后再次出现验证码时协议只在挑战消失后勾选', async () => {
+    const { counters } = installVerificationFixture({ bank: 'icbc' });
+    const coordinator = createTestCoordinator('icbc');
+    const run = coordinator.start(validEntry);
+    await waitForBrowserCondition(() => counters.sms === 1);
+    setNativeValue(document.querySelector('#smsCode'), '123456');
+    const challenge = document.createElement('div');
+    challenge.id = 'icbc-captcha-close';
+    document.querySelector('#fixture').appendChild(challenge);
+    await tick();
+    if (document.querySelector('#NOTICECHECK').checked) throw new Error('验证码挑战期间提前勾选协议');
+    challenge.remove();
+    await run;
+    if (!document.querySelector('#NOTICECHECK').checked || counters.submit !== 1) {
+        throw new Error('验证码消失后未完成协议与提交');
+    }
 });
 
 window.__reservationTestResults = { status: 'running' };
