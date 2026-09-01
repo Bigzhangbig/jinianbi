@@ -1246,6 +1246,79 @@ browserTest('短信后再次出现验证码时协议只在挑战消失后勾选'
     }
 });
 
+browserTest('工行真实 PC 与移动 fixture 使用页面手机号控件并只执行协议提交一次', async () => {
+    const parser = new DOMParser();
+    const [pcResponse, mobileResponse] = await Promise.all([
+        fetch('../docs/test-pages/工商银行PC端.html'),
+        fetch('../docs/test-pages/工商银行移动端.html')
+    ]);
+    if (!pcResponse.ok || !mobileResponse.ok) throw new Error('工行真实 fixture 加载失败');
+    const [pcHtml, mobileHtml] = await Promise.all([pcResponse.text(), mobileResponse.text()]);
+    const pcDocument = parser.parseFromString(pcHtml, 'text/html');
+    const mobileDocument = parser.parseFromString(mobileHtml, 'text/html');
+    const { IcbcReservationAdapter, ReservationCoordinator, ReservationCore } = window.__JINIANBI_TEST__;
+    const pcMobile = pcDocument.querySelector(
+        'input[type="tel"][placeholder="请输入正确的手机号码"]'
+    );
+    if (!pcMobile || !pcMobile.id || !pcMobile.name) {
+        throw new Error('PC fixture 未找到随机 id/name 手机号控件');
+    }
+    pcMobile.value = validEntry.mobile;
+    const pcAdapter = new IcbcReservationAdapter(pcDocument);
+    new ReservationCoordinator(pcAdapter).validateProfileMobile({ entry: validEntry });
+    const consent = pcDocument.querySelector('.el-checkbox__original');
+    const submit = pcDocument.querySelector('.mybutton');
+    if (!consent || !submit) throw new Error('PC fixture 缺少真实协议或提交控件');
+    let consentClicks = 0;
+    let submitClicks = 0;
+    consent.addEventListener('click', () => { consentClicks += 1; });
+    submit.addEventListener('click', () => { submitClicks += 1; });
+    if (!pcAdapter.fillConsent()) throw new Error('真实协议未勾选');
+    const guard = ReservationCore.createRunGuard('real-icbc-fixture');
+    const firstSubmit = pcAdapter.submitOnce(guard);
+    const secondSubmit = pcAdapter.submitOnce(guard);
+    if (!firstSubmit || secondSubmit || submitClicks !== 1) {
+        throw new Error('真实提交控件未正确执行一次');
+    }
+    if (consentClicks !== 1 || submitClicks !== 1) {
+        throw new Error(`真实控件动作次数异常：协议 ${consentClicks}，提交 ${submitClicks}`);
+    }
+
+    const mobile = mobileDocument.querySelector(
+        '#telInput[placeholder="请输入正确的手机号码"]'
+    );
+    if (!mobile) throw new Error('移动 fixture 未找到 telInput 手机号控件');
+    mobile.textContent = validEntry.mobile;
+    new ReservationCoordinator(new IcbcReservationAdapter(mobileDocument))
+        .validateProfileMobile({ entry: validEntry });
+});
+
+browserTest('短信验证码或验证码挑战永不就绪时在短超时后中文失败', async () => {
+    const { waitForReservationCondition, ReservationCore } = window.__JINIANBI_TEST__;
+    const guard = ReservationCore.createRunGuard('timeout-condition');
+    let error;
+    try {
+        await waitForReservationCondition(() => false, guard, '验证码等待超时', 20);
+    } catch (caught) {
+        error = caught;
+    }
+    if (!error || error.message !== '验证码等待超时') {
+        throw new Error(`未返回验证码中文超时：${error?.message || '未报错'}`);
+    }
+
+    const { counters } = installVerificationFixture();
+    const coordinator = createTestCoordinator('ccb', { timeoutMs: 20 });
+    const run = coordinator.start(validEntry);
+    setNativeValue(document.querySelector('#VERYCODE'), 'A1B2C');
+    await run;
+    if (coordinator.machine?.state !== 'failed' || counters.sms !== 1 || counters.submit !== 0) {
+        throw new Error('短信验证码不就绪时未在超时后终止');
+    }
+    if (!/短信验证码/.test(coordinator.machine?.reason || '')) {
+        throw new Error(`短信超时提示不明确：${coordinator.machine?.reason || '无提示'}`);
+    }
+});
+
 window.__reservationTestResults = { status: 'running' };
 window.__reservationTestsDone = new Promise(resolve => queueMicrotask(async () => {
     const results = [];

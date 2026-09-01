@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         纪念币预约辅助工具
 // @namespace    http://tampermonkey.net/
-// @version      2.3.1
+// @version      2.3.2
 // @description  纪念币预约辅助工具，支持数据导入导出、智能填充、格式验证等功能，提升预约效率
 // @author       jiangbkvir
 // @include      *://*.ccb.com/*
@@ -1090,16 +1090,18 @@ if (typeof module !== 'undefined' && module.exports) {
 
         fillConsent() {
             const consent = this.document?.querySelector?.(
-                '#NOTICECHECK, input[name="consent"], input[type="checkbox"][class*="agreement"]'
+                '#NOTICECHECK, input[name="consent"], input[type="checkbox"][class*="agreement"], ' +
+                '.el-checkbox__original'
             );
             if (!consent) return false;
             if (!consent.checked) consent.click();
+            if (!consent.checked) consent.closest('.el-checkbox')?.click();
             return Boolean(consent.checked);
         }
 
         submitOnce(guard) {
             const button = this.document?.querySelector?.(
-                '#submit, #submitButton, .submit-button'
+                '#submit, #submitButton, .mybutton, .submit-button'
             );
             if (!this.isControlEnabled(button) || !this.isVisible(button) || !guard?.claim('submit')) return false;
             button.click();
@@ -1146,21 +1148,25 @@ if (typeof module !== 'undefined' && module.exports) {
 
         isCodeReady() { return this.adapter.isSmsCodeReady(); }
 
-        waitUntilReady(guard = this.guard) {
+        waitUntilReady(guard = this.guard, timeoutMs) {
             return waitForReservationCondition(
-                () => this.isCodeReady(), guard, '短信验证码待输入'
+                () => this.isCodeReady(), guard, '短信验证码输入超时', timeoutMs
             );
         }
     }
 
-    function waitForReservationCondition(predicate, guard, timeoutMessage) {
+    function waitForReservationCondition(predicate, guard, timeoutMessage = '预约等待超时', timeoutMs = 30000) {
         if (predicate()) return Promise.resolve();
         return new Promise((resolve, reject) => {
             let settled = false;
+            let timer;
+            let timeoutTimer;
+            let observer;
             const finish = (error) => {
                 if (settled) return;
                 settled = true;
                 clearInterval(timer);
+                clearTimeout(timeoutTimer);
                 observer?.disconnect();
                 if (error) reject(error); else resolve();
             };
@@ -1171,7 +1177,7 @@ if (typeof module !== 'undefined' && module.exports) {
                     finish();
                 }
             };
-            const observer = typeof MutationObserver === 'function'
+            observer = typeof MutationObserver === 'function'
                 ? new MutationObserver(check)
                 : null;
             if (observer && document.documentElement) {
@@ -1179,11 +1185,11 @@ if (typeof module !== 'undefined' && module.exports) {
                     childList: true, subtree: true, attributes: true
                 });
             }
-            const timer = setInterval(check, 50);
+            timer = setInterval(check, 50);
+            timeoutTimer = setTimeout(() => {
+                finish(new Error(timeoutMessage));
+            }, Math.max(0, Number(timeoutMs) || 0));
             check();
-            if (timeoutMessage && !guard) {
-                void timeoutMessage;
-            }
         });
     }
 
@@ -1193,9 +1199,9 @@ if (typeof module !== 'undefined' && module.exports) {
             this.smsProvider = smsProvider;
         }
 
-        async waitForCaptcha(guard) {
+        async waitForCaptcha(guard, timeoutMs) {
             await waitForReservationCondition(
-                () => this.captchaProvider.isReady(), guard, '验证码待输入'
+                () => this.captchaProvider.isReady(), guard, '验证码等待超时', timeoutMs
             );
         }
 
@@ -1203,8 +1209,8 @@ if (typeof module !== 'undefined' && module.exports) {
             if (!this.smsProvider.requestOnce()) throw new Error('短信验证码发送失败');
         }
 
-        async waitForSms(guard) {
-            await this.smsProvider.waitUntilReady(guard);
+        async waitForSms(guard, timeoutMs) {
+            await this.smsProvider.waitUntilReady(guard, timeoutMs);
         }
     }
 
@@ -1213,6 +1219,7 @@ if (typeof module !== 'undefined' && module.exports) {
             this.adapter = adapter;
             this.fillProfile = options.fillProfile || (async () => {});
             this.message = options.message || null;
+            this.timeoutMs = options.timeoutMs ?? 30000;
             this.machine = null;
             this.currentRun = null;
             this.lastCompletedKey = '';
@@ -1228,14 +1235,33 @@ if (typeof module !== 'undefined' && module.exports) {
             if (!run.guard.isActive()) throw new Error('预约运行已失效');
         }
 
+        getPageMobileElement() {
+            const pageDocument = this.adapter.document;
+            if (!pageDocument || typeof pageDocument.querySelectorAll !== 'function') return null;
+            const candidates = [...pageDocument.querySelectorAll(
+                'input, textarea, [contenteditable="true"], #telInput'
+            )];
+            return candidates.find(element => {
+                if (typeof this.adapter.isVisible === 'function' && !this.adapter.isVisible(element)) {
+                    return false;
+                }
+                const type = String(element.getAttribute('type') || '').toLowerCase();
+                const id = String(element.id || '').toLowerCase();
+                const name = String(element.getAttribute('name') || '').toLowerCase();
+                const placeholder = String(element.getAttribute('placeholder') || '').toLowerCase();
+                const label = element.labels?.[0]?.textContent?.toLowerCase?.() || '';
+                const semantic = `${id} ${name} ${placeholder} ${label}`;
+                if (/短信|验证码|sms/u.test(semantic)) return false;
+                const telToken = /(?:^|[^a-z])tel(?:input)?(?:$|[^a-z])/u.test(semantic);
+                return type === 'tel' || type === 'mobile' || telToken ||
+                    /手机|手机号|手机号码|mobile|phone|telephone|cellphone|mblph_no|电话/u.test(semantic);
+            }) || null;
+        }
+
         validateProfileMobile(run) {
-            const input = this.adapter.document?.querySelector?.(
-                '#MBLPH_NO, #telInput, #mobile, #mobileNo, #phone, #phoneNumber, #tel, ' +
-                '#reservationMobile, input[name="mobile"], input[name="phone"], ' +
-                'input[name="phoneNumber"], input[name="tel"]'
-            );
+            const input = this.getPageMobileElement();
             if (!input) throw new Error('未找到手机号输入框');
-            const value = String(input.value ?? '').trim();
+            const value = String(input.value ?? input.textContent ?? '').trim();
             if (!/^1[3-9]\d{9}$/u.test(value) || value !== run.entry.mobile) {
                 throw new Error('页面手机号与预约信息不一致');
             }
@@ -1291,7 +1317,7 @@ if (typeof module !== 'undefined' && module.exports) {
                 const captcha = new ManualCaptchaProvider(this.adapter);
                 const sms = new SmsProvider(this.adapter, run.guard);
                 const verification = new VerificationCoordinator(captcha, sms);
-                await verification.waitForCaptcha(run.guard);
+                await verification.waitForCaptcha(run.guard, this.timeoutMs);
                 this.ensureActive(run);
                 if (!/^1[3-9]\d{9}$/u.test(run.entry.mobile)) {
                     throw new Error('手机号格式不正确');
@@ -1299,12 +1325,12 @@ if (typeof module !== 'undefined' && module.exports) {
                 this.transition(run, 'requesting-sms');
                 verification.requestSms(run.guard);
                 this.transition(run, 'waiting-sms');
-                await verification.waitForSms(run.guard);
+                await verification.waitForSms(run.guard, this.timeoutMs);
                 this.ensureActive(run);
-                await verification.waitForCaptcha(run.guard);
+                await verification.waitForCaptcha(run.guard, this.timeoutMs);
                 this.transition(run, 'consenting');
                 if (!this.adapter.fillConsent()) throw new Error('未找到协议勾选框');
-                await verification.waitForCaptcha(run.guard);
+                await verification.waitForCaptcha(run.guard, this.timeoutMs);
                 this.transition(run, 'submitting');
                 if (!this.adapter.submitOnce(run.guard)) throw new Error('未找到可用提交按钮');
                 this.transition(run, 'completed');
@@ -1326,6 +1352,7 @@ if (typeof module !== 'undefined' && module.exports) {
             ReservationStateMachine,
             waitForMutation,
             ReservationCore,
+            waitForReservationCondition,
             CcbReservationAdapter,
             IcbcReservationAdapter,
             CaptchaProvider,
