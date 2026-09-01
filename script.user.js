@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         纪念币预约辅助工具
 // @namespace    http://tampermonkey.net/
-// @version      2.2.17
+// @version      2.2.18
 // @description  纪念币预约辅助工具，支持数据导入导出、智能填充、格式验证等功能，提升预约效率
 // @author       jiangbkvir
 // @include      *://*.ccb.com/*
@@ -223,6 +223,31 @@ if (typeof module !== 'undefined' && module.exports) {
             this.document = pageDocument;
             this.pageOrderByBranch = new Map();
             this.nextPageOrder = 0;
+            this.currentCityCode = '';
+            this.activeDistrict = '';
+            this.activeDistrictConfirmed = false;
+            this.activeBranchElements = new Set();
+        }
+
+        validatePage() {
+            if (!this.document || typeof this.document.querySelector !== 'function' ||
+                !this.document.documentElement) {
+                throw new Error('建行页面结构不受支持');
+            }
+        }
+
+        validateRegion(region) {
+            if (!region || typeof region !== 'object') {
+                throw new Error('地区配置不完整');
+            }
+            const normalized = {};
+            for (const field of ['province', 'city', 'district']) {
+                if (typeof region[field] !== 'string' || !region[field].trim()) {
+                    throw new Error('地区配置不完整');
+                }
+                normalized[field] = region[field].trim();
+            }
+            return normalized;
         }
 
         matches() {
@@ -250,25 +275,84 @@ if (typeof module !== 'undefined' && module.exports) {
             this.dispatchNativeEvents(select);
         }
 
+        getElementCityCode(element, includeValue = false) {
+            if (!element) return '';
+            return String(
+                element.dataset?.cityCode ||
+                element.getAttribute?.('data-city-code') ||
+                (includeValue ? element.value : '') ||
+                ''
+            ).trim();
+        }
+
+        isCurrentCityCode(candidateCode) {
+            const current = String(this.currentCityCode || '').trim();
+            const candidate = String(candidateCode || '').trim();
+            if (!current || !candidate) return false;
+            if (current === candidate) return true;
+            if (/^\d+$/u.test(current) && /^\d+$/u.test(candidate) &&
+                current.length >= 4 && candidate.length >= 4) {
+                return current.slice(0, 4) === candidate.slice(0, 4);
+            }
+            return false;
+        }
+
+        isCurrentCityElement(element, includeValue = false) {
+            return this.isCurrentCityCode(this.getElementCityCode(element, includeValue));
+        }
+
+        findDistrictOption(select, label) {
+            const wanted = ReservationCore.normalizeRegionName(label);
+            return [...select.options].find(option =>
+                ReservationCore.normalizeRegionName(option.textContent) === wanted &&
+                this.isCurrentCityElement(option, true)
+            );
+        }
+
+        selectDistrictOption(select, label) {
+            const option = this.findDistrictOption(select, label);
+            if (!option) throw new Error('未找到预约区县');
+            select.value = option.value;
+            this.dispatchNativeEvents(select);
+        }
+
         async selectRegion(region) {
+            this.validatePage();
+            const checkedRegion = this.validateRegion(region);
+            this.currentCityCode = '';
+            this.activeDistrict = '';
+            this.activeDistrictConfirmed = false;
+            this.activeBranchElements = new Set();
             const province = this.document.querySelector('#Prov_Cd');
             const city = this.document.querySelector('#City_Cd');
             const district = this.document.querySelector('#CntyAndDstc_Cd');
             if (province && city && district) {
-                this.selectNativeOption(province, region.province, '未找到预约省份');
-                await waitForMutation(city, () => Boolean(this.findOption(city, region.city)));
-                this.selectNativeOption(city, region.city, '未找到预约城市');
-                await waitForMutation(district, () => Boolean(this.findOption(district, region.district)));
-                await this.selectDistrict(region.district);
+                this.selectNativeOption(province, checkedRegion.province, '未找到预约省份');
+                await waitForMutation(city, () => Boolean(this.findOption(city, checkedRegion.city)));
+                this.selectNativeOption(city, checkedRegion.city, '未找到预约城市');
+                this.currentCityCode = this.getElementCityCode(city.selectedOptions[0], true);
+                if (!this.currentCityCode) throw new Error('建行页面结构不受支持');
+                await waitForMutation(district, () => Boolean(
+                    this.findDistrictOption(district, checkedRegion.district)
+                ));
+                await this.selectDistrict(checkedRegion.district);
                 return;
             }
 
+            if (province || city || district) {
+                throw new Error('建行页面结构不受支持');
+            }
+
             const contact = this.document.querySelector('#show_contact');
-            if (!contact) throw new Error('未找到建行地区选择控件');
+            if (!contact) throw new Error('建行页面结构不受支持');
             contact.click();
-            await this.chooseMobileRegionOption('province', region.province, '未找到预约省份');
-            await this.chooseMobileRegionOption('city', region.city, '未找到预约城市');
-            await this.chooseMobileRegionOption('district', region.district, '未找到预约区县');
+            await this.chooseMobileRegionOption(
+                'province', checkedRegion.province, '未找到预约省份'
+            );
+            await this.chooseMobileRegionOption('city', checkedRegion.city, '未找到预约城市');
+            await this.chooseMobileRegionOption(
+                'district', checkedRegion.district, '未找到预约区县'
+            );
         }
 
         async chooseMobileRegionOption(level, label, errorMessage) {
@@ -295,6 +379,13 @@ if (typeof module !== 'undefined' && module.exports) {
                 contact.getAttribute(attribute) !== previous ||
                 ReservationCore.normalizeRegionName(contact.textContent).includes(wanted)
             );
+            if (level === 'city') {
+                this.currentCityCode = String(
+                    contact.getAttribute(attribute) || option.dataset.cityCode ||
+                    option.dataset.code || ''
+                ).trim();
+                if (!this.currentCityCode) throw new Error('建行页面结构不受支持');
+            }
         }
 
         getMobileRegionRoot() {
@@ -310,7 +401,7 @@ if (typeof module !== 'undefined' && module.exports) {
             return [...root.querySelectorAll(selector)].find(element =>
                 ReservationCore.normalizeRegionName(
                     element.dataset[level] || element.textContent
-                ) === wanted
+                ) === wanted && (level !== 'district' || this.isCurrentCityElement(element))
             );
         }
 
@@ -329,9 +420,12 @@ if (typeof module !== 'undefined' && module.exports) {
             if (!district) {
                 const root = this.getBranchRoot();
                 const previous = root.innerHTML;
+                const previousElements = new Set(root.querySelectorAll('*'));
+                this.activeDistrictConfirmed = false;
+                this.activeBranchElements = new Set();
                 await this.chooseMobileRegionOption('district', districtName, '未找到预约区县');
                 const branchTrigger = this.document.querySelector('#show_changeNet');
-                if (!branchTrigger) throw new Error('未找到建行网点选择控件');
+                if (!branchTrigger) throw new Error('建行页面结构不受支持');
                 branchTrigger.click();
                 this.dispatchNativeEvents(branchTrigger);
                 if (root.innerHTML === previous && !this.isBranchDistrictLoaded(root, districtName)) {
@@ -339,20 +433,33 @@ if (typeof module !== 'undefined' && module.exports) {
                         root.innerHTML !== previous || this.isBranchDistrictLoaded(root, districtName)
                     );
                 }
+                this.activeDistrict = districtName;
+                this.activeDistrictConfirmed = this.isBranchDistrictLoaded(root, districtName);
+                this.rememberRenderedBranchElements(previousElements);
                 return;
             }
+            const option = this.findDistrictOption(district, districtName);
+            if (!option) throw new Error('未找到预约区县');
+            const root = this.getBranchRoot();
             const selectedName = district.selectedOptions[0]?.textContent || '';
             if (ReservationCore.normalizeRegionName(selectedName) ===
                 ReservationCore.normalizeRegionName(districtName) &&
-                this.collectBranchElements().length) {
+                this.isBranchDistrictLoaded(root, districtName)) {
+                this.activeDistrict = districtName;
+                this.activeDistrictConfirmed = true;
                 return;
             }
-            const root = this.getBranchRoot();
             const previous = root.innerHTML;
-            this.selectNativeOption(district, districtName, '未找到预约区县');
+            const previousElements = new Set(root.querySelectorAll('*'));
+            this.activeDistrictConfirmed = false;
+            this.activeBranchElements = new Set();
+            this.selectDistrictOption(district, districtName);
             await waitForMutation(root, () =>
                 root.innerHTML !== previous || this.isBranchDistrictLoaded(root, districtName)
             );
+            this.activeDistrict = districtName;
+            this.activeDistrictConfirmed = this.isBranchDistrictLoaded(root, districtName);
+            this.rememberRenderedBranchElements(previousElements);
         }
 
         isBranchDistrictLoaded(root, districtName) {
@@ -373,45 +480,58 @@ if (typeof module !== 'undefined' && module.exports) {
             );
         }
 
+        rememberRenderedBranchElements(previousElements) {
+            this.activeBranchElements = new Set(
+                this.collectBranchElements().filter(target => !previousElements.has(target))
+            );
+        }
+
         async listBranchesForDistrict(district) {
             await this.selectDistrict(district);
-            return this.collectBranchElements().map(target => {
-                const text = target.textContent.trim();
-                const quotaMatch = text.match(/可预约数量\s*[:：]?\s*(\d+)/u);
-                const quota = Number(target.dataset.quota ?? quotaMatch?.[1] ?? 0);
-                const name = (target.dataset.branchName || text.replace(
-                    /\s*可预约数量\s*[:：]?\s*\d+.*$/u,
-                    ''
-                )).trim();
-                const key = `${district}\u0000${name}`;
-                if (!this.pageOrderByBranch.has(key)) {
-                    this.pageOrderByBranch.set(key, this.nextPageOrder);
-                    this.nextPageOrder += 1;
-                }
-                return {
-                    name,
-                    district,
-                    quota,
-                    pageOrder: this.pageOrderByBranch.get(key),
-                    target
-                };
-            });
+            return this.collectBranchElements()
+                .filter(target => {
+                    const explicitCityCode = this.getElementCityCode(target);
+                    if (explicitCityCode) return this.isCurrentCityCode(explicitCityCode);
+                    return this.activeBranchElements.has(target) &&
+                        this.activeDistrictConfirmed &&
+                        ReservationCore.normalizeRegionName(this.activeDistrict) ===
+                        ReservationCore.normalizeRegionName(district);
+                })
+                .map(target => {
+                    const text = target.textContent.trim();
+                    const quotaMatch = text.match(/可预约数量\s*[:：]?\s*(\d+)/u);
+                    const quota = Number(target.dataset.quota ?? quotaMatch?.[1] ?? 0);
+                    const name = (target.dataset.branchName || text.replace(
+                        /\s*可预约数量\s*[:：]?\s*\d+.*$/u,
+                        ''
+                    )).trim();
+                    const key = `${district}\u0000${name}`;
+                    if (!this.pageOrderByBranch.has(key)) {
+                        this.pageOrderByBranch.set(key, this.nextPageOrder);
+                        this.nextPageOrder += 1;
+                    }
+                    return {
+                        name,
+                        district,
+                        quota,
+                        pageOrder: this.pageOrderByBranch.get(key),
+                        target
+                    };
+                });
         }
 
         getDistrictNames() {
             const select = this.document.querySelector('#CntyAndDstc_Cd');
             if (select) {
                 return [...select.options]
-                    .filter(option => option.value)
+                    .filter(option => option.value && this.isCurrentCityElement(option, true))
                     .map(option => option.textContent.trim());
             }
-            const cityCode = this.document.querySelector('#show_contact')?.dataset.cityCode || '';
             return [...this.getMobileRegionRoot().querySelectorAll(
                 '[data-district], [data-region-level="district"]'
             )]
                 .filter(element => !element.closest('[hidden], [aria-hidden="true"]'))
-                .filter(element => !cityCode || !element.dataset.cityCode ||
-                    element.dataset.cityCode === cityCode)
+                .filter(element => this.isCurrentCityElement(element))
                 .map(element => (element.dataset.district || element.textContent).trim());
         }
 
@@ -439,17 +559,19 @@ if (typeof module !== 'undefined' && module.exports) {
         }
 
         async findAndSelectBestBranch(region) {
-            await this.selectRegion(region);
-            const preferred = await this.listBranchesForDistrict(region.district);
-            let selected = ReservationCore.chooseBestBranch(preferred, region.district);
+            this.validatePage();
+            const checkedRegion = this.validateRegion(region);
+            await this.selectRegion(checkedRegion);
+            const preferred = await this.listBranchesForDistrict(checkedRegion.district);
+            let selected = ReservationCore.chooseBestBranch(preferred, checkedRegion.district);
             if (!selected) {
                 const cityBranches = [...preferred];
-                const preferredName = ReservationCore.normalizeRegionName(region.district);
+                const preferredName = ReservationCore.normalizeRegionName(checkedRegion.district);
                 for (const district of this.getDistrictNames()) {
                     if (ReservationCore.normalizeRegionName(district) === preferredName) continue;
                     cityBranches.push(...await this.listBranchesForDistrict(district));
                 }
-                selected = ReservationCore.chooseBestBranch(cityBranches, region.district);
+                selected = ReservationCore.chooseBestBranch(cityBranches, checkedRegion.district);
             }
             if (!selected) throw new Error('全市暂无可预约网点');
             await this.activateBranch(selected);

@@ -55,34 +55,97 @@ function installCcbFixture({ preferred, branches }) {
     amount.id = 'BOOKING_NUM';
     fixture.appendChild(amount);
 
+    const configureBranchTarget = (target, branch) => {
+        target.dataset.quota = String(branch.quota);
+        target.dataset.branchName = branch.name;
+        if (branch.cityCode !== null) {
+            target.dataset.cityCode = branch.cityCode || '3501';
+        } else {
+            delete target.dataset.cityCode;
+        }
+        target.textContent = `${branch.name} 可预约数量:${branch.quota}`;
+    };
+    const createBranchTarget = (branch, index, dormant = false) => {
+        const target = document.createElement('a');
+        target.href = '#ccb-branch-list';
+        if (branch.preserveAcrossLoads) {
+            target.dataset.preserveAcrossLoads = 'true';
+            target.dataset.fixtureBranchIndex = String(index);
+        }
+        if (!dormant) configureBranchTarget(target, branch);
+        else target.textContent = '陈旧网点占位';
+        target.addEventListener('click', event => {
+            event.preventDefault();
+            setNativeValue(document.querySelector('#ORG_CODE'), `ORG-${index + 1}`);
+            setNativeValue(
+                document.querySelector('#xzwd'),
+                target.dataset.branchName || branch.name
+            );
+            pageLimit.textContent = '20';
+        });
+        return target;
+    };
+    branches.forEach((branch, index) => {
+        if (branch.preserveAcrossLoads && branch.preexistingDormant) {
+            branchList.appendChild(createBranchTarget(branch, index, true));
+        }
+    });
+
     province.appendChild(new Option('福建省', '35'));
     province.addEventListener('change', () => setTimeout(() => {
-        city.replaceChildren(new Option('请选择', ''), new Option('福州市', '3501'));
+        const cityOption = new Option('福州市', '3501');
+        cityOption.dataset.cityCode = '3501';
+        city.replaceChildren(new Option('请选择', ''), cityOption);
     }, 0));
     city.addEventListener('change', () => setTimeout(() => {
-        const districts = [...new Set([preferred, ...branches.map(branch => branch.district)])];
+        const districts = [...new Set([
+            preferred,
+            ...branches.flatMap(branch => [branch.district, branch.reuseInDistrict?.district])
+        ].filter(Boolean))];
+        const districtOptions = districts.map((name, index) => {
+            const branch = branches.find(candidate => candidate.district === name);
+            const option = new Option(name, `35010${index + 1}`);
+            option.dataset.cityCode = branch?.cityCode || '3501';
+            return option;
+        });
         district.replaceChildren(
             new Option('请选择', ''),
-            ...districts.map((name, index) => new Option(name, `35010${index + 1}`))
+            ...districtOptions
         );
     }, 0));
     district.addEventListener('change', () => setTimeout(() => {
-        branchList.replaceChildren();
+        const persistentTargets = [...branchList.querySelectorAll(
+            '[data-preserve-across-loads="true"]'
+        )];
+        branchList.replaceChildren(...persistentTargets);
+        persistentTargets.forEach(target => {
+            const branch = branches[Number(target.dataset.fixtureBranchIndex)];
+            const selectedDistrict = district.selectedOptions[0]?.textContent;
+            if (branch?.reuseInDistrict?.district === selectedDistrict) {
+                configureBranchTarget(target, branch.reuseInDistrict);
+            } else if (branch?.district === selectedDistrict) {
+                configureBranchTarget(target, branch);
+            } else {
+                delete target.dataset.quota;
+                delete target.dataset.branchName;
+                delete target.dataset.cityCode;
+                target.textContent = '陈旧网点占位';
+            }
+        });
+        branches.forEach((branch, index) => {
+            const alreadyPresent = persistentTargets.some(target =>
+                target.dataset.fixtureBranchIndex === String(index)
+            );
+            if (branch.preserveAcrossLoads && !alreadyPresent &&
+                branch.district === district.selectedOptions[0]?.textContent) {
+                branchList.appendChild(createBranchTarget(branch, index));
+            }
+        });
         branches
-            .filter(branch => branch.district === district.selectedOptions[0]?.textContent)
+            .filter(branch => !branch.preserveAcrossLoads &&
+                branch.district === district.selectedOptions[0]?.textContent)
             .forEach((branch, index) => {
-                const target = document.createElement('a');
-                target.href = '#ccb-branch-list';
-                target.dataset.quota = String(branch.quota);
-                target.dataset.branchName = branch.name;
-                target.textContent = `${branch.name} 可预约数量:${branch.quota}`;
-                target.addEventListener('click', event => {
-                    event.preventDefault();
-                    setNativeValue(document.querySelector('#ORG_CODE'), `ORG-${index + 1}`);
-                    setNativeValue(document.querySelector('#xzwd'), branch.name);
-                    pageLimit.textContent = '20';
-                });
-                branchList.appendChild(target);
+                branchList.appendChild(createBranchTarget(branch, index));
             });
         branchList.dataset.loadedDistrict = district.selectedOptions[0]?.textContent || '';
     }, 0));
@@ -364,6 +427,113 @@ browserTest('建行预设区县无候选时仍回退同城可用网点', async (
         province: '福建省', city: '福州市', district: '鼓楼区'
     });
     if (selected.name !== '仓山甲') throw new Error(`误选 ${selected.name}`);
+});
+
+browserTest('建行PC回退排除前一城市陈旧高库存网点', async () => {
+    installCcbFixture({
+        preferred: '鼓楼区',
+        branches: [
+            { name: '鼓楼甲', district: '鼓楼区', quota: 0, cityCode: '3501' },
+            { name: '仓山甲', district: '仓山区', quota: 9, cityCode: '3501' },
+            { name: '北京陈旧网点', district: '仓山区', quota: 20, cityCode: '1101' },
+            { name: '北京朝阳甲', district: '朝阳区', quota: 30, cityCode: '1101' }
+        ]
+    });
+    const adapter = new window.__JINIANBI_TEST__.CcbReservationAdapter(document);
+    const selected = await adapter.findAndSelectBestBranch({
+        province: '福建省', city: '福州市', district: '鼓楼区'
+    });
+    if (selected.name !== '仓山甲') throw new Error(`跨市误选 ${selected.name}`);
+    if (document.querySelector('#BOOKING_NUM').value !== '9') {
+        throw new Error('数量未按同城网点库存填写');
+    }
+});
+
+browserTest('建行PC回退排除无法确认归属的复用陈旧网点', async () => {
+    installCcbFixture({
+        preferred: '鼓楼区',
+        branches: [
+            { name: '鼓楼甲', district: '鼓楼区', quota: 0 },
+            { name: '仓山甲', district: '仓山区', quota: 9 },
+            {
+                name: '归属不明陈旧网点',
+                district: '仓山区',
+                quota: 20,
+                cityCode: null,
+                preserveAcrossLoads: true,
+                preexistingDormant: true
+            }
+        ]
+    });
+    const adapter = new window.__JINIANBI_TEST__.CcbReservationAdapter(document);
+    const selected = await adapter.findAndSelectBestBranch({
+        province: '福建省', city: '福州市', district: '鼓楼区'
+    });
+    if (selected.name !== '仓山甲') {
+        throw new Error(`误选归属不明网点 ${selected.name}`);
+    }
+});
+
+browserTest('建行PC切换区县后失效前一渲染代次的复用网点', async () => {
+    installCcbFixture({
+        preferred: '鼓楼区',
+        branches: [
+            {
+                name: '鼓楼复用源网点',
+                district: '鼓楼区',
+                quota: 0,
+                cityCode: null,
+                preserveAcrossLoads: true,
+                reuseInDistrict: {
+                    name: '归属不明跨代次网点',
+                    district: '仓山区',
+                    quota: 20,
+                    cityCode: null
+                }
+            },
+            { name: '仓山甲', district: '仓山区', quota: 9 }
+        ]
+    });
+    const adapter = new window.__JINIANBI_TEST__.CcbReservationAdapter(document);
+    const selected = await adapter.findAndSelectBestBranch({
+        province: '福建省', city: '福州市', district: '鼓楼区'
+    });
+    if (selected.name !== '仓山甲') {
+        throw new Error(`误复用前一代次网点 ${selected.name}`);
+    }
+});
+
+browserTest('建行地区入口拒绝 null 配置并返回中文 Error', async () => {
+    installCcbFixture({ preferred: '鼓楼区', branches: [] });
+    const adapter = new window.__JINIANBI_TEST__.CcbReservationAdapter(document);
+    let error;
+    try {
+        await adapter.selectRegion(null);
+    } catch (caught) {
+        error = caught;
+    }
+    if (!(error instanceof Error) || error.message !== '地区配置不完整') {
+        throw new Error(`null 地区未返回预期错误：${error?.message || '未报错'}`);
+    }
+});
+
+browserTest('建行网点入口拒绝缺少城市的配置', async () => {
+    installCcbFixture({
+        preferred: '鼓楼区',
+        branches: [{ name: '鼓楼甲', district: '鼓楼区', quota: 8 }]
+    });
+    const adapter = new window.__JINIANBI_TEST__.CcbReservationAdapter(document);
+    let error;
+    try {
+        await adapter.findAndSelectBestBranch({
+            province: '福建省', city: '', district: '鼓楼区'
+        });
+    } catch (caught) {
+        error = caught;
+    }
+    if (!(error instanceof Error) || error.message !== '地区配置不完整') {
+        throw new Error(`缺少城市未返回预期错误：${error?.message || '未报错'}`);
+    }
 });
 
 browserTest('建行移动端等待逐级地区并只回退当前城市', async () => {
