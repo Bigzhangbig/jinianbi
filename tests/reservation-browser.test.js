@@ -239,7 +239,8 @@ function installIcbcFixture({
     branches,
     pageLimit = 20,
     staleBranches = [],
-    cascadeDelayMs = 0
+    cascadeDelayMs = 0,
+    withoutAria = false
 }) {
     const fixture = document.querySelector('#fixture');
     fixture.replaceChildren();
@@ -262,7 +263,7 @@ function installIcbcFixture({
         dropdown.id = `icbc-dropdown-${index + 1}`;
         dropdown.className = 'el-select-dropdown';
         dropdown.hidden = true;
-        input.setAttribute('aria-controls', dropdown.id);
+        if (!withoutAria) input.setAttribute('aria-controls', dropdown.id);
         field.appendChild(input);
         form.appendChild(field);
         fixture.appendChild(dropdown);
@@ -906,6 +907,52 @@ browserTest('工行仅有陈旧 unknown 网点时报告全市无额度', async (
     }
     if (!(error instanceof Error) || error.message !== '全市暂无可预约网点') {
         throw new Error(`陈旧 unknown 未被排除：${error?.message || '未报错'}`);
+    }
+});
+
+browserTest('工行无 ARIA 且可见下拉含陈旧与新渲染 unknown 时只选新节点', async () => {
+    installIcbcFixture({
+        preferred: '鼓楼区',
+        withoutAria: true,
+        staleBranches: [
+            { name: '无 ARIA 陈旧高额支行', district: '仓山区', quota: 40, city: null }
+        ],
+        branches: [
+            { name: '鼓楼零额度', district: '鼓楼区', quota: 0 },
+            { name: '无 ARIA 新渲染低额支行', district: '仓山区', quota: 9, city: null }
+        ]
+    });
+    const adapter = new window.__JINIANBI_TEST__.IcbcReservationAdapter(document);
+    const selected = await adapter.findAndSelectBestBranch({
+        province: '福建省', city: '福州市', district: '鼓楼区'
+    });
+    if (selected.name !== '无 ARIA 新渲染低额支行') {
+        throw new Error(`无 ARIA 误放行陈旧 unknown：${selected.name}`);
+    }
+});
+
+browserTest('工行无 ARIA 且只有陈旧 unknown 时报告全市无额度', async () => {
+    installIcbcFixture({
+        preferred: '鼓楼区',
+        withoutAria: true,
+        staleBranches: [
+            { name: '无 ARIA 陈旧高额支行', district: '仓山区', quota: 40, city: null }
+        ],
+        branches: [
+            { name: '鼓楼零额度', district: '鼓楼区', quota: 0 }
+        ]
+    });
+    const adapter = new window.__JINIANBI_TEST__.IcbcReservationAdapter(document);
+    let error;
+    try {
+        await adapter.findAndSelectBestBranch({
+            province: '福建省', city: '福州市', district: '鼓楼区'
+        });
+    } catch (caught) {
+        error = caught;
+    }
+    if (!(error instanceof Error) || error.message !== '全市暂无可预约网点') {
+        throw new Error(`无 ARIA 陈旧 unknown 未被排除：${error?.message || '未报错'}`);
     }
 });
 

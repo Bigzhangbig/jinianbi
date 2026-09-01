@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         纪念币预约辅助工具
 // @namespace    http://tampermonkey.net/
-// @version      2.2.21
+// @version      2.2.22
 // @description  纪念币预约辅助工具，支持数据导入导出、智能填充、格式验证等功能，提升预约效率
 // @author       jiangbkvir
 // @include      *://*.ccb.com/*
@@ -755,7 +755,19 @@ if (typeof module !== 'undefined' && module.exports) {
                 const dropdown = this.document.getElementById(id);
                 if (dropdown) return [...dropdown.querySelectorAll('.el-select-dropdown__item')];
             }
-            return [];
+            const dropdown = this.getDropdown(input);
+            const visibleOptions = dropdown
+                ? [...dropdown.querySelectorAll('.el-select-dropdown__item')]
+                : [];
+            if (input.getAttribute('placeholder') !== '请选择网点' || visibleOptions.some(option =>
+                /额度为\s*\d+/u.test(option.textContent || '')
+            )) return visibleOptions;
+            const stableBranchDropdown = [...this.document.querySelectorAll('.el-select-dropdown')]
+                .find(candidate => [...candidate.querySelectorAll('.el-select-dropdown__item')]
+                    .some(option => /额度为\s*\d+/u.test(option.textContent || '')));
+            return stableBranchDropdown
+                ? [...stableBranchDropdown.querySelectorAll('.el-select-dropdown__item')]
+                : visibleOptions;
         }
 
         isEnabledOption(option) {
