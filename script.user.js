@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         纪念币预约辅助工具
 // @namespace    http://tampermonkey.net/
-// @version      2.2.20
+// @version      2.2.21
 // @description  纪念币预约辅助工具，支持数据导入导出、智能填充、格式验证等功能，提升预约效率
 // @author       jiangbkvir
 // @include      *://*.ccb.com/*
@@ -679,6 +679,7 @@ if (typeof module !== 'undefined' && module.exports) {
             this.currentDistrictNames = [];
             this.pageOrderByBranch = new Map();
             this.nextPageOrder = 0;
+            this.activeBranchElements = new Set();
         }
 
         validatePage() {
@@ -746,6 +747,17 @@ if (typeof module !== 'undefined' && module.exports) {
                 .filter(option => this.isVisible(option));
         }
 
+        getAllOptions(input) {
+            const controlledIds = String(
+                input.getAttribute('aria-controls') || input.getAttribute('aria-owns') || ''
+            ).split(/\s+/u).filter(Boolean);
+            for (const id of controlledIds) {
+                const dropdown = this.document.getElementById(id);
+                if (dropdown) return [...dropdown.querySelectorAll('.el-select-dropdown__item')];
+            }
+            return [];
+        }
+
         isEnabledOption(option) {
             if (option.classList.contains('is-disabled') ||
                 option.getAttribute('aria-disabled') === 'true') return false;
@@ -775,6 +787,22 @@ if (typeof module !== 'undefined' && module.exports) {
             return { input, options };
         }
 
+        getNextPlaceholder(inputPlaceholder) {
+            const placeholders = ['请选择省份', '请选择城市', '请选择区县', '请选择网点'];
+            const index = placeholders.indexOf(inputPlaceholder);
+            return index >= 0 ? placeholders[index + 1] || null : null;
+        }
+
+        async waitForNextLevel(inputPlaceholder) {
+            const nextPlaceholder = this.getNextPlaceholder(inputPlaceholder);
+            if (!nextPlaceholder) return;
+            try {
+                await this.openElementOptions(nextPlaceholder);
+            } catch (_error) {
+                throw new Error(`工行下一级选项联动失败：${nextPlaceholder}`);
+            }
+        }
+
         async selectElementOption(inputPlaceholder, text) {
             this.validatePage();
             if (typeof text !== 'string' || !text.trim()) {
@@ -783,7 +811,10 @@ if (typeof module !== 'undefined' && module.exports) {
             const input = this.getInput(inputPlaceholder);
             if (!input) throw new Error(`未找到工行选择框：${inputPlaceholder}`);
             const wanted = ReservationCore.normalizeRegionName(text);
-            if (ReservationCore.normalizeRegionName(input.value) === wanted) return;
+            if (ReservationCore.normalizeRegionName(input.value) === wanted) {
+                await this.waitForNextLevel(inputPlaceholder);
+                return;
+            }
             const { options } = await this.openElementOptions(inputPlaceholder);
             const option = options.find(candidate =>
                 this.isEnabledOption(candidate) &&
@@ -802,6 +833,7 @@ if (typeof module !== 'undefined' && module.exports) {
             } catch (_error) {
                 throw new Error(`工行选项联动失败：${text}`);
             }
+            await this.waitForNextLevel(inputPlaceholder);
         }
 
         getOptionCity(option) {
@@ -812,12 +844,17 @@ if (typeof module !== 'undefined' && module.exports) {
             ).trim();
         }
 
-        filterCurrentCityOptions(options) {
+        filterCurrentCityOptions(options, { unknownElements = null, allowUnknown = false } = {}) {
             const withOwnership = options.filter(option => this.getOptionCity(option));
-            if (!withOwnership.length) return options;
+            if (!withOwnership.length) {
+                if (allowUnknown) return options;
+                return unknownElements ? options.filter(option => unknownElements.has(option)) : [];
+            }
             const current = ReservationCore.normalizeRegionName(this.currentCity);
             return options.filter(option =>
-                ReservationCore.normalizeRegionName(this.getOptionCity(option)) === current
+                this.getOptionCity(option)
+                    ? ReservationCore.normalizeRegionName(this.getOptionCity(option)) === current
+                    : allowUnknown || Boolean(unknownElements?.has(option))
             );
         }
 
@@ -832,7 +869,8 @@ if (typeof module !== 'undefined' && module.exports) {
         async readCurrentCityDistricts() {
             const { options } = await this.openElementOptions('请选择区县');
             const districts = this.filterCurrentCityOptions(
-                options.filter(option => this.isEnabledOption(option))
+                options.filter(option => this.isEnabledOption(option)),
+                { allowUnknown: true }
             ).map(option => option.textContent.trim()).filter(Boolean);
             return [...new Set(districts)];
         }
@@ -847,9 +885,10 @@ if (typeof module !== 'undefined' && module.exports) {
             if (!this.currentDistrictNames.some(name =>
                 ReservationCore.normalizeRegionName(name) === wantedDistrict
             )) return [];
-            await this.selectElementOption('请选择区县', district);
-            const { options } = await this.openElementOptions('请选择网点');
-            return this.filterCurrentCityOptions(options)
+            const options = await this.openBranchesForDistrict(district);
+            return this.filterCurrentCityOptions(options, {
+                unknownElements: this.activeBranchElements
+            })
                 .filter(option => this.isEnabledOption(option))
                 .map(option => this.parseBranchOption(option, district))
                 .filter(candidate => candidate.quota > 0 && candidate.name)
@@ -869,12 +908,25 @@ if (typeof module !== 'undefined' && module.exports) {
                 });
         }
 
+        async openBranchesForDistrict(district) {
+            const input = this.getInput('请选择网点');
+            if (!input) throw new Error('未找到工行网点选择框');
+            const previousOptions = new Set(this.getAllOptions(input));
+            await this.selectElementOption('请选择区县', district);
+            const { options } = await this.openElementOptions('请选择网点');
+            this.activeBranchElements = new Set(
+                options.filter(option => !previousOptions.has(option))
+            );
+            return options;
+        }
+
         async activateBranch(branch) {
             const input = this.getInput('请选择网点');
             if (!input) throw new Error('未找到工行网点选择框');
-            await this.selectElementOption('请选择区县', branch.district);
-            const { options } = await this.openElementOptions('请选择网点');
-            const target = this.filterCurrentCityOptions(options)
+            const options = await this.openBranchesForDistrict(branch.district);
+            const target = this.filterCurrentCityOptions(options, {
+                unknownElements: this.activeBranchElements
+            })
                 .filter(option => this.isEnabledOption(option))
                 .map(option => this.parseBranchOption(option, branch.district))
                 .find(candidate =>
