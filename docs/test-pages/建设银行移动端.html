@@ -93,6 +93,10 @@
  <p style=float:left>兑换网点</p>
  
  <span class="select_value shengluehao2 wl" id=show_changeNet weekend>请选择网点</span>
+ <div id=ccb-mobile-region-options aria-label=确定性测试地区>
+ <button type=button data-province=福建省 data-code=350000>福建省</button>
+ </div>
+ <div id=ccb-mobile-branch-options aria-label=确定性测试网点></div>
  </li>
  <li class=jnb_exchange_date>
  <p style=float:left>兑换起止日</p>
@@ -142,6 +146,77 @@
  <a class="unable btn_b btn_a" id=confirm_user_btn>确定</a>
  </div> 
 </form>
+<script>
+(() => {
+    const contact = document.querySelector('#show_contact');
+    const branchDisplay = document.querySelector('#show_changeNet');
+    const branchList = document.querySelector('#ccb-mobile-branch-options');
+    const branchData = [
+        { name: '建行福州鼓楼甲支行', district: '鼓楼区', quota: 8 },
+        { name: '建行福州鼓楼乙支行', district: '鼓楼区', quota: 16 },
+        { name: '建行福州仓山甲支行', district: '仓山区', quota: 20 }
+    ];
+    let pendingDistrict = '';
+    function appendRegionOption(level, name, code, cityCode = '') {
+        if (document.querySelector(`[data-${level}="${name}"]`)) return;
+        const option = document.createElement('button');
+        option.type = 'button';
+        option.dataset[level] = name;
+        option.dataset.code = code;
+        if (cityCode) option.dataset.cityCode = cityCode;
+        option.textContent = name;
+        bindRegionOption(option);
+        document.querySelector('#ccb-mobile-region-options').appendChild(option);
+    }
+
+    function bindRegionOption(option) {
+        option.addEventListener('click', () => {
+            const level = ['province', 'city', 'district'].find(name => option.dataset[name]);
+            const name = option.dataset[level];
+            const code = option.dataset.code;
+            contact.dataset[`${level}Code`] = code;
+            contact.textContent = name;
+            if (level === 'province') {
+                setTimeout(() => appendRegionOption('city', '福州市', '350100'), 0);
+                return;
+            }
+            if (level === 'city') {
+                setTimeout(() => {
+                    appendRegionOption('district', '鼓楼区', '350102', code);
+                    appendRegionOption('district', '仓山区', '350104', code);
+                }, 0);
+                return;
+            }
+            if (level === 'district') pendingDistrict = name;
+        });
+    }
+
+    function renderBranches(district) {
+        branchList.replaceChildren();
+        branchData.filter(branch => branch.district === district).forEach(branch => {
+            const target = document.createElement('button');
+            target.type = 'button';
+            target.dataset.ccbBranch = branch.name;
+            target.dataset.branchName = branch.name;
+            target.dataset.quota = String(branch.quota);
+            target.textContent = `${branch.name} 可预约数量:${branch.quota}`;
+            target.addEventListener('click', () => {
+                branchDisplay.textContent = branch.name;
+                document.querySelector('#KYY_DIV').textContent = '20';
+                branchDisplay.dispatchEvent(new Event('input', { bubbles: true }));
+                branchDisplay.dispatchEvent(new Event('change', { bubbles: true }));
+            });
+            branchList.appendChild(target);
+        });
+        branchList.dataset.loadedDistrict = district;
+    }
+
+    document.querySelectorAll('#ccb-mobile-region-options button').forEach(bindRegionOption);
+    branchDisplay.addEventListener('click', () => {
+        setTimeout(() => renderBranches(pendingDistrict), 0);
+    });
+})();
+</script>
  <div class="line_grey mt40"></div>
 </div>
 <div class="coun sf-hidden">

@@ -23,6 +23,154 @@ function browserTest(name, run) {
     testCases.push({ name, run });
 }
 
+function installCcbFixture({ preferred, branches }) {
+    const fixture = document.querySelector('#fixture');
+    fixture.replaceChildren();
+    fixture.dataset.preferred = preferred;
+
+    const createSelect = id => {
+        const select = document.createElement('select');
+        select.id = id;
+        select.appendChild(new Option('请选择', ''));
+        fixture.appendChild(select);
+        return select;
+    };
+    const province = createSelect('Prov_Cd');
+    const city = createSelect('City_Cd');
+    const district = createSelect('CntyAndDstc_Cd');
+    const branchList = document.createElement('div');
+    branchList.id = 'ccb-branch-list';
+    fixture.appendChild(branchList);
+
+    for (const id of ['ORG_CODE', 'xzwd']) {
+        const input = document.createElement('input');
+        input.id = id;
+        fixture.appendChild(input);
+    }
+    const pageLimit = document.createElement('span');
+    pageLimit.id = 'KYYSPAN';
+    pageLimit.textContent = '20';
+    fixture.appendChild(pageLimit);
+    const amount = document.createElement('input');
+    amount.id = 'BOOKING_NUM';
+    fixture.appendChild(amount);
+
+    province.appendChild(new Option('福建省', '35'));
+    province.addEventListener('change', () => setTimeout(() => {
+        city.replaceChildren(new Option('请选择', ''), new Option('福州市', '3501'));
+    }, 0));
+    city.addEventListener('change', () => setTimeout(() => {
+        const districts = [...new Set([preferred, ...branches.map(branch => branch.district)])];
+        district.replaceChildren(
+            new Option('请选择', ''),
+            ...districts.map((name, index) => new Option(name, `35010${index + 1}`))
+        );
+    }, 0));
+    district.addEventListener('change', () => setTimeout(() => {
+        branchList.replaceChildren();
+        branches
+            .filter(branch => branch.district === district.selectedOptions[0]?.textContent)
+            .forEach((branch, index) => {
+                const target = document.createElement('a');
+                target.href = '#ccb-branch-list';
+                target.dataset.quota = String(branch.quota);
+                target.dataset.branchName = branch.name;
+                target.textContent = `${branch.name} 可预约数量:${branch.quota}`;
+                target.addEventListener('click', event => {
+                    event.preventDefault();
+                    setNativeValue(document.querySelector('#ORG_CODE'), `ORG-${index + 1}`);
+                    setNativeValue(document.querySelector('#xzwd'), branch.name);
+                    pageLimit.textContent = '20';
+                });
+                branchList.appendChild(target);
+            });
+        branchList.dataset.loadedDistrict = district.selectedOptions[0]?.textContent || '';
+    }, 0));
+}
+
+function installCcbMobileFixture({ branches }) {
+    const fixture = document.querySelector('#fixture');
+    fixture.replaceChildren();
+    const contact = document.createElement('span');
+    contact.id = 'show_contact';
+    contact.textContent = '请选择';
+    fixture.appendChild(contact);
+    const branchDisplay = document.createElement('span');
+    branchDisplay.id = 'show_changeNet';
+    branchDisplay.textContent = '请选择网点';
+    fixture.appendChild(branchDisplay);
+    const regionOptions = document.createElement('div');
+    regionOptions.id = 'ccb-mobile-region-options';
+    fixture.appendChild(regionOptions);
+    const branchList = document.createElement('div');
+    branchList.id = 'ccb-mobile-branch-options';
+    fixture.appendChild(branchList);
+    const pageLimit = document.createElement('span');
+    pageLimit.id = 'KYY_DIV';
+    pageLimit.textContent = '20';
+    fixture.appendChild(pageLimit);
+    const amount = document.createElement('input');
+    amount.id = 'BOOKING_NUM';
+    fixture.appendChild(amount);
+    let pendingDistrict = '';
+
+    const renderBranches = district => setTimeout(() => {
+        branchList.replaceChildren();
+        branches.filter(branch => branch.district === district).forEach(branch => {
+            const target = document.createElement('button');
+            target.type = 'button';
+            target.dataset.quota = String(branch.quota);
+            target.dataset.branchName = branch.name;
+            target.textContent = `${branch.name} 可预约数量:${branch.quota}`;
+            target.addEventListener('click', () => {
+                branchDisplay.textContent = branch.name;
+            });
+            branchList.appendChild(target);
+        });
+        branchList.dataset.loadedDistrict = district;
+    }, 0);
+    const appendDistrict = (name, cityCode) => {
+        const option = document.createElement('button');
+        option.type = 'button';
+        option.dataset.district = name;
+        option.dataset.cityCode = cityCode;
+        option.dataset.code = name;
+        option.textContent = name;
+        option.addEventListener('click', () => {
+            contact.dataset.districtCode = name;
+            contact.textContent = name;
+            pendingDistrict = name;
+        });
+        regionOptions.appendChild(option);
+    };
+    const province = document.createElement('button');
+    province.type = 'button';
+    province.dataset.province = '福建省';
+    province.dataset.code = '350000';
+    province.textContent = '福建省';
+    province.addEventListener('click', () => {
+        contact.dataset.provinceCode = '350000';
+        setTimeout(() => {
+            const city = document.createElement('button');
+            city.type = 'button';
+            city.dataset.city = '福州市';
+            city.dataset.code = '350100';
+            city.textContent = '福州市';
+            city.addEventListener('click', () => {
+                contact.dataset.cityCode = '350100';
+                setTimeout(() => {
+                    appendDistrict('鼓楼区', '350100');
+                    appendDistrict('仓山区', '350100');
+                    appendDistrict('朝阳区', '110100');
+                }, 0);
+            });
+            regionOptions.appendChild(city);
+        }, 0);
+    });
+    regionOptions.appendChild(province);
+    branchDisplay.addEventListener('click', () => renderBranches(pendingDistrict));
+}
+
 browserTest('状态按定义顺序推进且旧运行失效', async () => {
     const { ReservationStateMachine } = window.__JINIANBI_TEST__;
     const machine = new ReservationStateMachine();
@@ -143,6 +291,133 @@ browserTest('测试结果在完成前保持 running 并暴露完成 Promise', as
     if (!window.__reservationTestsDone ||
         typeof window.__reservationTestsDone.then !== 'function') {
         throw new Error('未暴露测试完成 Promise');
+    }
+});
+
+browserTest('建行优先预设区县并填写最高可用额度', async () => {
+    installCcbFixture({
+        preferred: '鼓楼区',
+        branches: [
+            { name: '鼓楼甲', district: '鼓楼区', quota: 8 },
+            { name: '鼓楼乙', district: '鼓楼区', quota: 16 },
+            { name: '仓山甲', district: '仓山区', quota: 20 }
+        ]
+    });
+    const adapter = new window.__JINIANBI_TEST__.CcbReservationAdapter(document);
+    const selected = await adapter.findAndSelectBestBranch({
+        province: '福建省', city: '福州市', district: '鼓楼区'
+    });
+    if (selected.name !== '鼓楼乙') throw new Error(`误选 ${selected.name}`);
+    if (document.querySelector('#BOOKING_NUM').value !== '16') {
+        throw new Error('数量未填16');
+    }
+});
+
+browserTest('建行预设区县零库存时回退同城最高额度', async () => {
+    installCcbFixture({
+        preferred: '鼓楼区',
+        branches: [
+            { name: '鼓楼甲', district: '鼓楼区', quota: 0 },
+            { name: '仓山甲', district: '仓山区', quota: 9 },
+            { name: '晋安甲', district: '晋安区', quota: 18 }
+        ]
+    });
+    const adapter = new window.__JINIANBI_TEST__.CcbReservationAdapter(document);
+    const selected = await adapter.findAndSelectBestBranch({
+        province: '福建省', city: '福州市', district: '鼓楼区'
+    });
+    if (selected.name !== '晋安甲') throw new Error(`误选 ${selected.name}`);
+    if (document.querySelector('#BOOKING_NUM').value !== '18') {
+        throw new Error('数量未填18');
+    }
+});
+
+browserTest('建行全市零库存时明确报错', async () => {
+    installCcbFixture({
+        preferred: '鼓楼区',
+        branches: [
+            { name: '鼓楼甲', district: '鼓楼区', quota: 0 },
+            { name: '仓山甲', district: '仓山区', quota: 0 }
+        ]
+    });
+    const adapter = new window.__JINIANBI_TEST__.CcbReservationAdapter(document);
+    let error;
+    try {
+        await adapter.findAndSelectBestBranch({
+            province: '福建省', city: '福州市', district: '鼓楼区'
+        });
+    } catch (caught) {
+        error = caught;
+    }
+    if (!error || error.message !== '全市暂无可预约网点') {
+        throw new Error(`未返回预期错误：${error?.message || '未报错'}`);
+    }
+});
+
+browserTest('建行预设区县无候选时仍回退同城可用网点', async () => {
+    installCcbFixture({
+        preferred: '鼓楼区',
+        branches: [{ name: '仓山甲', district: '仓山区', quota: 9 }]
+    });
+    const adapter = new window.__JINIANBI_TEST__.CcbReservationAdapter(document);
+    const selected = await adapter.findAndSelectBestBranch({
+        province: '福建省', city: '福州市', district: '鼓楼区'
+    });
+    if (selected.name !== '仓山甲') throw new Error(`误选 ${selected.name}`);
+});
+
+browserTest('建行移动端等待逐级地区并只回退当前城市', async () => {
+    installCcbMobileFixture({
+        branches: [
+            { name: '鼓楼甲', district: '鼓楼区', quota: 0 },
+            { name: '仓山甲', district: '仓山区', quota: 18 },
+            { name: '北京朝阳甲', district: '朝阳区', quota: 20 }
+        ]
+    });
+    const adapter = new window.__JINIANBI_TEST__.CcbReservationAdapter(document);
+    const selected = await adapter.findAndSelectBestBranch({
+        province: '福建省', city: '福州市', district: '鼓楼区'
+    });
+    if (selected.name !== '仓山甲') throw new Error(`误选 ${selected.name}`);
+    if (document.querySelector('#BOOKING_NUM').value !== '18') {
+        throw new Error('移动端数量未填18');
+    }
+});
+
+browserTest('建行识别并填写真实图片验证码控件', async () => {
+    const fixture = document.querySelector('#fixture');
+    fixture.replaceChildren();
+    const image = document.createElement('img');
+    image.id = 'fujiama';
+    image.src = 'data:image/png;base64,iVBORw0KGgo=';
+    fixture.appendChild(image);
+    const input = document.createElement('input');
+    input.id = 'VERYCODE';
+    fixture.appendChild(input);
+    const adapter = new window.__JINIANBI_TEST__.CcbReservationAdapter(document);
+    if (adapter.detectVisualCaptcha() !== 'image') throw new Error('未识别图片验证码');
+    if (!adapter.fillVisualCaptcha('A1B2C')) throw new Error('未填写图片验证码');
+    if (input.value !== 'A1B2C' || !adapter.isVisualCaptchaReady()) {
+        throw new Error('图片验证码未进入就绪状态');
+    }
+});
+
+browserTest('建行禁用提交不消费单次运行门闩', async () => {
+    const fixture = document.querySelector('#fixture');
+    fixture.replaceChildren();
+    const button = document.createElement('button');
+    button.id = 'submitButton';
+    button.className = 'unable';
+    fixture.appendChild(button);
+    let clicks = 0;
+    button.addEventListener('click', () => { clicks += 1; });
+    const { CcbReservationAdapter, ReservationCore } = window.__JINIANBI_TEST__;
+    const adapter = new CcbReservationAdapter(document);
+    const guard = ReservationCore.createRunGuard('disabled-submit');
+    if (adapter.submitOnce(guard)) throw new Error('禁用提交被错误触发');
+    button.classList.remove('unable');
+    if (!adapter.submitOnce(guard) || clicks !== 1) {
+        throw new Error('禁用提交消费了单次运行门闩');
     }
 });
 
