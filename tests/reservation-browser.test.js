@@ -536,6 +536,19 @@ browserTest('建行网点入口拒绝缺少城市的配置', async () => {
     }
 });
 
+browserTest('建行网点列表入口拒绝无效 document 并返回中文 Error', async () => {
+    const adapter = new window.__JINIANBI_TEST__.CcbReservationAdapter(null);
+    let error;
+    try {
+        await adapter.listBranchesForDistrict('鼓楼区');
+    } catch (caught) {
+        error = caught;
+    }
+    if (!(error instanceof Error) || error.message !== '建行页面结构不受支持') {
+        throw new Error(`无效 document 未返回预期错误：${error?.message || '未报错'}`);
+    }
+});
+
 browserTest('建行移动端等待逐级地区并只回退当前城市', async () => {
     installCcbMobileFixture({
         branches: [
