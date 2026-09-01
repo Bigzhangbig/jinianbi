@@ -1704,7 +1704,7 @@ if (typeof module !== 'undefined' && module.exports) {
                 const cleaned = dataArray.map(entry => ReservationCore.normalizeReservationEntry(entry)).filter(entry => {
                     const hasMainFields = entry.name || entry.idCard || entry.mobile;
                     if (!hasMainFields) {
-                    console.log('[数据清洗] 过滤空记录');
+                        console.log('[数据清洗] 过滤空记录');
                     }
                     return hasMainFields;
                 });
@@ -1980,7 +1980,7 @@ if (typeof module !== 'undefined' && module.exports) {
 
                 copyButton.addEventListener('click', () => {
                     const inputValue = input.value;
-                console.log('[复制按钮点击] 字段:', field);
+                    console.log('[复制按钮点击] 字段:', field);
                     if (inputValue) {
                         navigator.clipboard.writeText(inputValue)
                             .then(() => {
