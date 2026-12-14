@@ -1,26 +1,41 @@
-name: 发布Release / Pages 部署
+name: 脚本检查与发布
 
 on:
   push:
-    branches:
-      - main
-    paths:
-      - "script.user.js"
-      - "docs/**"
+    branches: [main]
+    paths: ["script.user.js"]
+  pull_request:
+    paths: ["script.user.js", "tests/**", ".github/workflows/release.yml"]
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
 
 concurrency:
-  group: pages
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: 离线语法和回归检查
+        run: |
+          node --check script.user.js
+          node --test tests/reservation-core.test.cjs
+
   Release:
     name: 发布 Release
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - name: 检出代码
@@ -30,40 +45,31 @@ jobs:
 
       - name: 校验脚本版本号
         id: check
+        env:
+          BEFORE: ${{ github.event.before }}
         run: |
+          set -euo pipefail
           FILE="script.user.js"
-
-          # Because of the 'on.push.paths' trigger, this workflow only runs
-          # when the script has changed. We just need to check the version.
-          echo "🔹 脚本有修改，开始校验版本号..."
-
-          CUR=$(grep -m1 "@version" "$FILE" | sed 's/.*@version[[:space:]]*//')
-
-          if [ "${{ github.event.before }}" = "0000000000000000000000000000000000000000" ]; then
-            # This is a new branch, so there is no previous version.
-            PRE=""
-          else
-            # Get the version from the commit before the push.
-            PRE=$(git show ${{ github.event.before }}:"$FILE" 2>/dev/null | grep -m1 "@version" | sed 's/.*@version[[:space:]]*//' || echo "")
-          fi
-
-          if [ -z "$CUR" ]; then
-            echo "❌ 未找到 @version 字段"
+          CUR=$(awk '/^\/\/[[:space:]]+@version[[:space:]]/ {print $3; exit}' "$FILE")
+          if [[ ! "$CUR" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "脚本应使用三段式版本号" >&2
             exit 1
           fi
-
-          if [ "$CUR" = "$PRE" ]; then
-            echo "⚠️ 脚本已修改但版本号 (v$CUR) 未更新，跳过发布。"
-            echo "update=false" >> $GITHUB_OUTPUT
+          PRE=""
+          if [[ -n "$BEFORE" && ! "$BEFORE" =~ ^0+$ ]]; then
+            PRE=$(git show "$BEFORE:$FILE" | awk '/^\/\/[[:space:]]+@version[[:space:]]/ && !seen++ {print $3}')
+          fi
+          if [[ "$CUR" == "$PRE" ]] || git rev-parse --verify --quiet "refs/tags/v$CUR" >/dev/null; then
+            echo "版本未变或标签已存在，跳过发布"
+            echo "update=false" >> "$GITHUB_OUTPUT"
           else
-            echo "✅ 版本号已更新: v$PRE -> v$CUR。准备发布。"
-            echo "version=$CUR" >> $GITHUB_OUTPUT
-            echo "update=true" >> $GITHUB_OUTPUT
+            echo "version=$CUR" >> "$GITHUB_OUTPUT"
+            echo "update=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: 创建 GitHub Release
         if: steps.check.outputs.update == 'true'
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.check.outputs.version }}
           name: Release v${{ steps.check.outputs.version }}
@@ -79,45 +85,14 @@ jobs:
 
       - name: 更新 README.md 版本徽章
         if: steps.check.outputs.update == 'true'
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
         run: |
-          VERSION=${{ steps.check.outputs.version }}
-          sed -i -E "s/(version-)[0-9]+\.[0-9]+\.[0-9]+(-blue\.svg)/\1$VERSION\2/" README.md
+          sed -i -E "s/(version-)[0-9]+\.[0-9]+\.[0-9]+(-blue\.svg)/\\1$VERSION\\2/" README.md
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add README.md
-          git commit -m "Docs: Update version badge in README.md to v$VERSION" || echo "No changes to commit"
-          git push
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  pages:
-    name: 部署 GitHub Pages
-    runs-on: ubuntu-latest
-    # 仅在 docs 目录变更或手动触发时运行
-    if: |
-      github.event_name == 'workflow_dispatch' || 
-      (github.event_name == 'push' && contains(join(github.event.commits.*.modified, ''), 'docs/'))
-
-    permissions:
-      pages: write
-      id-token: write
-
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-
-      - name: 配置 Pages
-        uses: actions/configure-pages@v4
-
-      - name: 上传 Pages 产物
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: "./docs"
-
-      - name: 部署到 GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+          if ! git diff --cached --quiet; then
+            git commit -m "Docs: Update version badge in README.md to v$VERSION"
+            git push
+          fi
